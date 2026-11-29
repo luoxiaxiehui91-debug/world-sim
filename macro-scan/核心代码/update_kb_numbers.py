@@ -102,9 +102,9 @@ def fetch_china_data() -> dict:
     """从 akshare 拉取中国核心指标，失败返回 None"""
     try:
         sys.path.insert(0, str(APP_DIR))
-        from fetch_china_data_akshare import get_china_indicator
+        from fetch_china_data_akshare import fetch_china_akshare
         keys = ["pmi_mfg", "cpi", "ppi", "gdp_growth", "m2_growth"]
-        return {k: get_china_indicator(k) for k in keys}
+        return {k: fetch_china_akshare(k)[1] for k in keys}
     except Exception as e:
         log.warning(f"akshare 中国数据失败: {e}")
         return {}

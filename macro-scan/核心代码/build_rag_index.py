@@ -6,7 +6,7 @@ build_rag_index.py — 知识库向量索引构建脚本（pgvector 后端，E0-
 
 Embedding 走硅基流动（/v1/embeddings，模型由 llm_usage rag_embedding 配置决定），需 SILICONFLOW_API_KEY 环境变量。
 向量库为 worldsim-pg 的 rag.embeddings 表（pgvector）。知识库有重大更新时
-重新运行即可，会自动 TRUNCATE + 原子重建。
+重新运行即可；按collection原子替换，空输入或任一向量失败保留旧索引。
 
 E0-B（2026-08-13）：ChromaDB 已退役，本脚本不再依赖 chromadb，验证改为直查
 worldsim-pg.rag.embeddings。
@@ -59,7 +59,7 @@ if __name__ == "__main__":
         sys.exit(1)
     print("✓  SILICONFLOW_API_KEY 已配置")
 
-    # 4. 建索引（原子重建：TRUNCATE + INSERT 同事务）
+    # 4. 建索引（按collection DELETE + INSERT同事务，完整才提交）
     print("\n[1/2] 开始构建向量索引（pgvector）...")
     from rag_engine import build_index
     t0 = time.time()

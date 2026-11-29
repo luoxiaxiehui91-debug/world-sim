@@ -12,10 +12,8 @@ PostgreSQL 的 TRUNCATE 语句既不支持 WHERE 子句、也不接受绑定参�
 
 策略：不连接 PG（test_hint）。用 inspect.getsource 取 _build_index_pg 的源码，
 断言其重建语句【不】使用非法的 `TRUNCATE ... WHERE` 组合。
-这是【已确认但尚未修复】的 bug，故断言【正确】行为并加 xfail(strict=True)：
-  - bug 存在 → 断言失败 → xfail（CI 绿）
-  - bug 修复（改用 DELETE ... WHERE 或无 WHERE 的 TRUNCATE）→ xpass 触发 strict 失败，
-    强制有人摘掉标记，测试转为活体守卫。
+2026-11-30 已修复为按collection原子DELETE/INSERT；保留原断言并移除xfail。
+完整性和回滚另有真实PG验收，不能只凭本源码检查宣称重建成功。
 """
 import os
 import re
@@ -33,11 +31,6 @@ if _CORE not in sys.path:
 import rag_engine  # noqa: E402
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="审计发现 #12 HIGH correctness: _build_index_pg 用非法的 "
-           "`TRUNCATE ... WHERE`（PG 不支持 WHERE/绑定参数），应改为 DELETE ... WHERE。",
-)
 def test_build_index_pg_no_illegal_truncate_where():
     """重建索引不得使用非法的 TRUNCATE ... WHERE（PG 不支持）。"""
     src = inspect.getsource(rag_engine._build_index_pg)

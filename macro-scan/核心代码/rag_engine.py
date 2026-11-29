@@ -90,6 +90,8 @@ def _get_embeddings_batch(texts: List[str]) -> List[Optional[List[float]]]:
             data = json.loads(resp.read().decode())
             # 按 index 排序确保顺序正确
             items = sorted(data["data"], key=lambda x: x["index"])
+            if [item["index"] for item in items] != list(range(len(texts))):
+                raise ValueError("embedding response indices do not match input texts")
             return [item["embedding"] for item in items]
     except Exception as e:
         print(f"    [RAG] batch embedding 失败: {e}")
@@ -187,8 +189,8 @@ def _vec_str(emb) -> str:
 def build_index(kb_dir: str, chroma_dir: str = None, _unused: str = "") -> int:
     """
     从 kb_dir 读取所有 .md 文件，向量化后存入 worldsim-pg rag.embeddings（pgvector）。
-    返回入库的文本块数量。每次调用会清空旧索引重建（TRUNCATE + INSERT 同事务，
-    原子重建，杜绝旧毁新残）。chroma_dir / _unused 仅为历史兼容形参，已弃用，忽略。
+    返回入库的文本块数量。按 collection DELETE + INSERT 同事务完整重建；
+    空输入或任一向量失败返回0并保留旧索引。chroma_dir / _unused 仅为历史兼容形参。
     """
     print(f"[RAG] 扫描知识库: {kb_dir}")
     chunks, metas = _load_kb_docs(kb_dir)
@@ -197,26 +199,28 @@ def build_index(kb_dir: str, chroma_dir: str = None, _unused: str = "") -> int:
 
 
 def _build_index_pg(chunks, metas):
-    """PG 原子重建：TRUNCATE + INSERT 同事务（C6 修复，杜绝旧毁新残）。"""
+    """PG 原子重建：按 collection DELETE + INSERT，同事务且所有块完整才提交。"""
     BATCH = 50
     ok_count = 0
     try:
+        if not chunks or len(chunks) != len(metas):
+            raise ValueError("empty knowledge base or mismatched metadata; keep existing index")
         with _get_pg_conn() as pg:
             with pg.transaction():
                 with pg.cursor() as cur:
                     cur.execute(
-                        "TRUNCATE rag.embeddings WHERE collection_name = %s",
+                        "DELETE FROM rag.embeddings WHERE collection_name = %s",
                         (COLLECTION_NAME,),
                     )
                     for batch_start in range(0, len(chunks), BATCH):
                         bchs = chunks[batch_start: batch_start + BATCH]
                         bmet = metas[batch_start: batch_start + BATCH]
                         embeddings = _get_embeddings_batch(bchs)
-                        if not embeddings:
-                            continue
+                        if len(embeddings) != len(bchs):
+                            raise ValueError(f"embedding batch incomplete at offset {batch_start}")
                         for i, (chunk, meta, emb) in enumerate(zip(bchs, bmet, embeddings)):
                             if emb is None:
-                                continue
+                                raise ValueError(f"embedding missing at offset {batch_start + i}")
                             gi = batch_start + i
                             cur.execute(
                                 """INSERT INTO rag.embeddings
@@ -226,9 +230,9 @@ def _build_index_pg(chunks, metas):
                                  json.dumps(meta), _vec_str(emb)),
                             )
                             ok_count += 1
-                        print(f"  [{ok_count}/{len(chunks)}] 已入库...")
+                        print(f"  [{ok_count}/{len(chunks)}] 已写入事务，待完整提交...")
     except Exception as e:
-        print(f"  [RAG] PG 建索引失败（事务已回滚）: {e}")
+        print(f"  [RAG] PG 建索引失败（未替换或事务已回滚，保留旧索引）: {e}")
         return 0
     print(f"[RAG] PG 索引完成：{ok_count} 块入库，跳过 {len(chunks)-ok_count} 块（embedding失败）")
     return ok_count

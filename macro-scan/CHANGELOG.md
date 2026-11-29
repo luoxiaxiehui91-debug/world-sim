@@ -1,3 +1,13 @@
+## v3.8.92（2026-11-30）· RAG按集合原子重建
+
+> CHG-20261130T010126-world-deduction。生产与验收状态见根STATUS.md。
+
+- 修复重建索引的非法PG语句，按collection执行DELETE/INSERT同事务。其它集合保留。
+- 空知识库、metadata错配、响应索引缺失/重复、少向量或任一None向量均失败；中途失败整批回滚，保留旧可读索引。成功仅接受全量文本块。
+- 月度中国指标取数改用已有fetch_china_akshare接口并从(date,value)提取数值；保留0及None，修复不存在的get_china_indicator导入。体制unknown的落盘契约缺口仍待后续处理。
+- 保留原非法SQL回归断言并移除已修复xfail；新增嵌入顺序/完整性与拒绝空输入检查。真实PG事务与生产代码/旧索引核验见S:/_codex-audits/world-sim/20261130-rag-rebuild/。
+- 沿用现有模型配置、API与数据schema；12月1日自然知识更新结果须另核运行证据。
+
 ## v3.8.91（2026-11-03）
 
 **降级链文档勘误：`MiMo v2.5-pro` → `MiMo v2.6-pro`** ——— CHG-20261103T162506
