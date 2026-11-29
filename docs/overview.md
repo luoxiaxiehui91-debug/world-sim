@@ -1,6 +1,6 @@
 # 世界推演系统 · 总览
 
-> macro-scan v3.8.69（天枢）· macro-sim **v2.0.57（源码候选，生产v2.0.56）**（天璇）· kaiyang v1.11.44（开阳）· macro-ji v1.0.14（天玑）· 本批天璇源码更新2026-11-30；天玑本批未变；其他组件版本为旧快照
+> macro-scan v3.8.92（天枢）· macro-sim **v2.0.57（已发布；预测暂停）**（天璇）· kaiyang v1.11.44（开阳）· macro-ji v1.0.14（天玑）· 本批天璇源码更新2026-11-30；天玑本批未变；其他组件版本为旧快照
 >
 > ⏱ 本行只是快照（不断言版本）；权威版本记录 = 各子系统 `VERSION` 文件与 CHANGELOG。
 >
@@ -22,13 +22,13 @@ FRED / GPR / GDELT / 新闻（RSSHub :12000；crucix 已于 2026-08-12 退场：
               │  62个调度任务（I15/I30/日档/月档）〔as-of 2026-10-10 · 复核: 容器内 `python3 -c "import scheduler; print(len(scheduler.JOBS))"`〕
               ▼
         ┌─────────────┐
-        │  macro-scan  │  观测层（天枢）v3.8.69
+        │  macro-scan  │  观测层（天枢）v3.8.92
         │              │  采集 → GRV向量 → LLM分析报告 → ntfy手机
         └──────┬──────┘
                │ GRV告警时写 sim_trigger.json
                ▼
         ┌─────────────┐
-        │  macro-sim  │  仿真层（天璇）v2.0.57源码候选
+        │  macro-sim  │  仿真层（天璇）v2.0.57（预测暂停）
         │              │  Monte Carlo×100 → 概率路径树 → ntfy手机
         └─────────────┘
                │ 落盘 data/*.json（只读契约文件）
