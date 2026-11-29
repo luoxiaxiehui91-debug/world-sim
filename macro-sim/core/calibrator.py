@@ -49,13 +49,16 @@ C3-3a（2026-08-08 终局裁决）：
 """
 
 import copy
+import hashlib
 import json
+import math
 import os
 import random
 import re
 import statistics
+import tempfile
 from collections import deque
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -135,7 +138,134 @@ TUNING_STATE_PATH = Path("/app/data/calib_tuning_state.json")
 # yen_carry bleed 封顶 vix_delta<17）再次改变引擎动力学与 A2 决策（EASE wrong 8→0、
 # TIGHTEN wrong 16→12、silence 3/5≤0.50、credit 回 eligible 池）→ bump 14（防 <7 天命中
 # v13 引擎缓存自证；qa-r2 反作弊门）
-CACHE_VERSION = 14
+CACHE_VERSION = 15
+CACHE_PATH = Path('/app/output/calibration_cache.json')
+FAILURE_PATH = Path('/app/output/calibration_last_failure.json')
+FAILED_RETRY_SECONDS = 86400
+LLM_FAILURE_LIMIT = 3
+
+
+def snapshot_hash(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False,
+                                     allow_nan=False, separators=(',', ':')).encode('utf-8')).hexdigest()
+
+
+def calibration_signature(config_path, calib_steps=50):
+    """Engine/config/souls identity; daily data hashes are provenance, not a TTL reset."""
+    root = Path(__file__).resolve().parent
+    config = Path(config_path).resolve()
+    files = [(str(p.relative_to(root)), p) for p in sorted(root.rglob('*.py'))]
+    files.append(('config/agents.yaml', config))
+    files.extend(('souls/' + p.name, p) for p in sorted((config.parent.parent / 'souls').glob('*.yaml')))
+    for name in ('prediction_contract.py', 'runtime_mode.py'):
+        # Images flatten shared modules into /app. Local tests import repo/shared.
+        import importlib.util
+        spec = importlib.util.find_spec(name[:-3])
+        files.append(('shared/' + name, Path(spec.origin)))
+    digest = hashlib.sha256(str((CACHE_VERSION, calib_steps)).encode('ascii'))
+    for label, path in files:
+        digest.update(label.encode('utf-8') + b'\0' + path.read_bytes() + b'\0')
+    return digest.hexdigest()
+
+
+def calibration_is_qualified(result):
+    """Existing A/B/C gates and frozen 60-point acceptance line. Unknown fails closed."""
+    if not isinstance(result, dict):
+        return False
+    guards = result.get('guards')
+    score = result.get('score')
+    if (not isinstance(guards, dict) or guards.get('all_pass') is not True or
+            isinstance(score, bool) or not isinstance(score, (int, float)) or
+            not math.isfinite(score) or not 60 <= score <= 100):
+        return False
+    return all(isinstance(guards.get(k), dict) and guards[k].get('pass') is True
+               for k in ('A_active', 'B_collapse', 'C_tuning'))
+
+
+def _valid_params(params, agent_ids):
+    if not isinstance(params, dict) or not params or set(params) != set(agent_ids):
+        return False
+    bounds = {'sensitivity': (0.1, 2.0), 'threshold': (0.0, 1.0), 'magnitude': (0.1, 2.0)}
+    for p in params.values():
+        if not isinstance(p, dict) or set(p) != set(bounds):
+            return False
+        for key, (lo, hi) in bounds.items():
+            value = p[key]
+            if (isinstance(value, bool) or not isinstance(value, (int, float)) or
+                    not math.isfinite(value) or not lo <= value <= hi):
+                return False
+    return True
+
+
+def load_qualified_cache(path, signature, agent_ids, now=None):
+    if not path.exists():
+        return None
+    try:
+        cached = json.loads(path.read_text(encoding='utf-8'))
+        ts = datetime.fromisoformat(cached['timestamp'])
+        now = now or datetime.now(timezone.utc)
+        if ts.tzinfo is None:
+            return None
+        age = (now - ts).total_seconds()
+        if (type(cached.get('calib_version')) is not int or cached['calib_version'] != CACHE_VERSION or
+                cached.get('signature') != signature or not 0 <= age < 7 * 86400 or
+                cached.get('quality_status') != 'qualified' or not calibration_is_qualified(cached) or
+                not isinstance(cached.get('training_window'), dict) or
+                not _valid_params(cached.get('agents'), agent_ids) or
+                cached.get('params_hash') != snapshot_hash(cached['agents'])):
+            return None
+        cached['_from_cache'] = True
+        cached['quality_status'] = 'qualified'
+        return cached
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+
+
+def load_recent_failure(path, signature, now=None):
+    try:
+        failed = json.loads(path.read_text(encoding='utf-8'))
+        timestamp = datetime.fromisoformat(failed['timestamp'])
+        if timestamp.tzinfo is None or failed.get('signature') != signature:
+            return None
+        age = ((now or datetime.now(timezone.utc)) - timestamp).total_seconds()
+        if not 0 <= age < FAILED_RETRY_SECONDS:
+            return None
+        failed['quality_status'] = 'failed_retry_cooldown'
+        return failed
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+
+
+def _record_failure(result):
+    FAILURE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    tmp = FAILURE_PATH.with_suffix('.json.tmp')
+    tmp.write_text(json.dumps(result, ensure_ascii=False, allow_nan=False), encoding='utf-8')
+    tmp.replace(FAILURE_PATH)
+
+
+def promote_qualified_cache(path, result):
+    """Failed runs never touch the last qualified file; replace is atomic."""
+    if not calibration_is_qualified(result):
+        return False
+    if (result.get('quality_status') != 'qualified' or
+            not _valid_params(result.get('agents'), result.get('agents', {})) or
+            result.get('params_hash') != snapshot_hash(result['agents'])):
+        return False
+    data = json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp_name = None
+    try:
+        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent,
+                                         prefix='.calibration-', suffix='.tmp', delete=False) as f:
+            temp_name = f.name
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temp_name, path)
+        return True
+    finally:
+        if temp_name and os.path.exists(temp_name):
+            os.unlink(temp_name)
 # 旧 ERROR_THRESHOLD 保留为常量（外部引用兼容；触发已改 per-var 相对度量）
 ERROR_THRESHOLD_LEGACY = 0.20
 
@@ -386,6 +516,7 @@ def _call_llm_for_adjustment(
     error: float,
     error_history: list[dict] | None = None,
     soul_agents: dict[str, list[str]] | None = None,
+    diagnostics: dict | None = None,
 ) -> list[dict]:
     """
     调用 GLM-Z1-9B 分析误差，返回参数调整指令列表。
@@ -396,6 +527,8 @@ def _call_llm_for_adjustment(
     C1-1a：喂数真传 sim_delta（dev_str 显示 Δ 与 target 的偏差，非仿真绝对值）；
     删除 em_capital_outflow 驱动提示行（C3-3a，防悬空指令）。
     """
+    if diagnostics is not None:
+        diagnostics['response_valid'] = False
     try:
         from core.llm_client import call_llm
 
@@ -474,6 +607,10 @@ def _call_llm_for_adjustment(
             return []
 
         instructions = json.loads(match.group())
+        if not isinstance(instructions, list):
+            return []
+        if diagnostics is not None:
+            diagnostics['response_valid'] = True
         valid = []
         for inst in instructions:
             if not (isinstance(inst, dict)
@@ -1167,6 +1304,7 @@ def run_calibration(
     calib_steps: int = 50,
     error_threshold: float = ERROR_THRESHOLD_LEGACY,
     config_path: str = "/app/config/agents.yaml",
+    force_recalibration: bool = False,
 ) -> dict:
     """
     主校准函数（C1-1a delta 口径 + C3-3a 三变量）。
@@ -1182,45 +1320,27 @@ def run_calibration(
     # 读取上次健康带建议的触发阈值
     trigger = _load_relative_trigger()
 
-    # D6 fix: 尝试加载校准缓存（v2.2 从旧版移植；<7 天直接跳过 50 步校准）
-    # C1-1a/C3-3a：缓存版本升级到 CACHE_VERSION=2，旧缓存（评分口径不同）不可复用
-    # v2.0.29 A+D：bump 3（引擎动力学改变，旧缓存失效——防 <7 天命中旧引擎缓存）
-    _cache_path = Path("/app/data/calibration_cache.json")
-    try:
-        if _cache_path.exists():
-            with open(_cache_path, encoding="utf-8") as _cf:
-                _cache = json.load(_cf)
-            _ver = _cache.get("calib_version", 1)
-            _ts = datetime.fromisoformat(_cache.get("timestamp", "2000-01-01"))
-            _age_days = (datetime.now() - _ts).total_seconds() / 86400
-            if _ver >= CACHE_VERSION and _age_days < 7:
-                print(f"[calibrator] 命中校准缓存（v{_ver}，{_age_days:.1f}天前，score={_cache.get('score')}），跳过50步校准")
-                agents, _ = load_agents(config_path)
-                for aid, p in _cache.get("agents", {}).items():
-                    if aid in agents:
-                        agents[aid].params.sensitivity = p.get("sensitivity", 1.0)
-                        agents[aid].params.threshold   = p.get("threshold", 0.5)
-                        agents[aid].params.magnitude   = p.get("magnitude", 1.0)
-                return {
-                    "score":        _cache.get("score", 50),
-                    "avg_error":    0.0,
-                    "agents":       _cache.get("agents", {}),
-                    "error_series": [],
-                    "param_changes": [],
-                    "calib_steps":  0,
-                    "_from_cache":  True,
-                }
-            elif _ver < CACHE_VERSION:
-                print(f"[calibrator] 缓存版本 v{_ver} < v{CACHE_VERSION}（评分口径已变），重新校准")
-    except Exception as _ce:
-        print(f"[calibrator] 缓存读取失败，执行完整校准: {_ce}")
+    signature = calibration_signature(config_path, calib_steps)
+    configured_agents, _ = load_agents(config_path)
+    cached = None if force_recalibration else load_qualified_cache(CACHE_PATH, signature, configured_agents)
+    if cached is not None:
+        print(f"[calibrator] 合格缓存命中 v{CACHE_VERSION} score={cached['score']}，守卫证据完整")
+        return cached
+    failed = None if force_recalibration else load_recent_failure(FAILURE_PATH, signature)
+    if failed is not None:
+        print('[calibrator] 同一引擎最近24小时已失败，自动重试冷却；正式预测保持阻断')
+        return failed
 
     print(f"[calibrator] 加载历史数据（最近{calib_steps}个月）...")
     history = load_monthly_history(grv_path, fred_path, months=calib_steps + 6)
 
     if len(history) < calib_steps:
         print(f"[calibrator] 历史数据不足：只有 {len(history)} 条，需要 {calib_steps} 条")
-        calib_steps = len(history)
+        result = {'score': 0, 'agents': {}, 'guards': {'all_pass': False},
+                  'quality_status': 'insufficient_history', 'param_changes': [], 'error_series': [],
+                  'signature': signature, 'timestamp': datetime.now(timezone.utc).isoformat()}
+        _record_failure(result)
+        return result
 
     history_range = build_history_range(history)
     calibration_data = history[-calib_steps:]
@@ -1250,6 +1370,9 @@ def run_calibration(
     error_series  = []
     param_changes = []
     llm_calls     = 0
+    consecutive_failures = 0
+    abort_reason = None
+    completed_steps = 0
     error_history: deque = deque(maxlen=5)
     CALIB_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
 
@@ -1262,6 +1385,7 @@ def run_calibration(
 
     print(f"[calibrator] 开始校准，{calib_steps} 步（relative_trigger={trigger}）...")
     for i, row in enumerate(calibration_data):
+        completed_steps = i + 1
         # 08-17 政权分片：校准期按历史月份切换 soul regime（"当时政权风格"）
         _month = row.get("date", "")
         if _month:
@@ -1357,11 +1481,18 @@ def run_calibration(
                 aid: list((a.soul or {}).get("internal_factions", {}).keys())
                 for aid, a in agents.items() if a.soul
             }
+            diagnostics = {}
             instructions = _call_llm_for_adjustment(
                 params_summary, step_label, sim_delta, endogenous_targets, error,
                 error_history=list(error_history),
                 soul_agents=soul_agents,
+                diagnostics=diagnostics,
             )
+            consecutive_failures = 0 if diagnostics.get('response_valid') else consecutive_failures + 1
+            if consecutive_failures >= LLM_FAILURE_LIMIT:
+                abort_reason = 'llm_unavailable'
+                print('\n[calibrator] 连续3次调用未得到有效响应，停止本轮校准并进入失败冷却')
+                break
             for inst in instructions:
                 agent_id = inst["agent"]
                 param    = inst["param"]
@@ -1408,7 +1539,8 @@ def run_calibration(
     guards = check_guards(param_changes, agents, delta_samples, tgt_samples, n_delta_steps)
 
     # 调参次数健康带（第二道闸，qa 要求）
-    _write_tuning_state(len(param_changes), avg_consistency, _load_p90_probe(), trigger)
+    if not abort_reason:
+        _write_tuning_state(len(param_changes), avg_consistency, _load_p90_probe(), trigger)
 
     result = {
         "score":         score,
@@ -1423,21 +1555,28 @@ def run_calibration(
         "adjustment_steps": len(set(c["step"] for c in param_changes)),
         "relative_trigger": trigger,
         "guards":        guards,
+        'completed_steps': completed_steps,
+        'abort_reason': abort_reason,
     }
+    result.update({
+        'calib_version': CACHE_VERSION, 'signature': signature,
+        'timestamp': datetime.now(timezone.utc).isoformat(),
+        'params_hash': snapshot_hash(result['agents']),
+        'training_window': {'start': calibration_data[0]['date'], 'end': calibration_data[completed_steps - 1]['date'],
+                            'steps': completed_steps, 'requested_steps': calib_steps,
+                            'rows_hash': snapshot_hash(calibration_data[:completed_steps])},
+    })
+    if abort_reason:
+        result['guards']['all_pass'] = False
+    result['quality_status'] = abort_reason or ('qualified' if calibration_is_qualified(result) else 'failed')
 
-    # D6 fix: 写校准缓存（v2 版本），下次启动时若 <7 天直接加载跳过50步校准
+    # Persist only qualified evidence in the existing durable output mount.
     try:
-        cache_path = Path("/app/data/calibration_cache.json")
-        cache_path.parent.mkdir(parents=True, exist_ok=True)
-        cache_data = {
-            "calib_version": CACHE_VERSION,
-            "timestamp": datetime.now().isoformat(),
-            "score": score,
-            "agents": result["agents"],
-        }
-        with open(cache_path, "w", encoding="utf-8") as _cf:
-            json.dump(cache_data, _cf, ensure_ascii=False, indent=2)
-        print(f"[calibrator] 校准缓存已写入 {cache_path}")
+        if promote_qualified_cache(CACHE_PATH, result):
+            print(f"[calibrator] 合格校准缓存已原子写入 {CACHE_PATH}")
+        else:
+            print('[calibrator] 本轮不合格，保留原合格缓存；停止正式预测')
+            _record_failure(result)
     except Exception as _ce:
         print(f"[calibrator] 缓存写入失败（非阻断）: {_ce}")
 

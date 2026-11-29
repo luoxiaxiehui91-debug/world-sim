@@ -20,9 +20,12 @@ import os
 import sys
 import json
 import math
+import hashlib
 import argparse
 from datetime import datetime, timezone, date, timedelta
 from typing import Optional
+from prediction_contract import (CONTRACT_VERSION, BUSINESS_TZ, number, outcome as contract_outcome,
+                                 brier as contract_brier, utc_timestamp, validate_prediction)
 
 try:
     from optim_config import DATA_DIR, WORKSPACE, FRED_API_KEY
@@ -203,8 +206,9 @@ def _compute_bss(brier_scores: list[float], outcomes: Optional[list[float]] = No
     bs_clim = 0.25
     if outcomes:
         p_bar = sum(outcomes) / len(outcomes)
-        if 0 < p_bar < 1:
-            bs_clim = p_bar * (1 - p_bar)
+        if not 0 < p_bar < 1:
+            return None
+        bs_clim = p_bar * (1 - p_bar)
     if bs_clim == 0:
         return None
     return round(1.0 - bs_mean / bs_clim, 4)
@@ -228,6 +232,57 @@ def verify_quantitative(pred: dict) -> Optional[dict]:
     pred 需要有 target_metric, target_direction, target_threshold, final_prob, due_at。
     返回 {outcome_value, brier_score} 或 None（数据不可用）。
     """
+    if pred.get('contract_version') != CONTRACT_VERSION:
+        print(f"[tianji_verifier] legacy 量化不入新评分池：{pred.get('id', '')}")
+        return None
+    try:
+        stats = validate_prediction(pred)
+        as_of_date = utc_timestamp(pred['due_at']).astimezone(BUSINESS_TZ).date().isoformat()
+        observed = _fetch_contract_observation(as_of_date)
+        if observed is None:
+            return None
+        actual, evidence = observed
+        y = contract_outcome(stats['baseline'], actual, pred['target_direction'])
+        score = contract_brier(pred['final_prob'], y)
+        return {'outcome_value': float(number(actual)), 'brier_score': score,
+                'evaluation_metadata': dict(evidence, contract_version=CONTRACT_VERSION,
+                    binary_outcome=y, actual_value=str(actual), event_direction=pred['target_direction'])}
+    except (ValueError, TypeError, KeyError) as exc:
+        print(f"[tianji_verifier] 无法验证新契约 {pred.get('id', '')}：{exc}")
+        return None
+
+
+def _fetch_contract_observation(as_of_date):
+    """Latest finite observation on the exact UTC+8 due date; never use an old value."""
+    try:
+        with open(GRV_HISTORY_PATH, 'rb') as f:
+            payload = f.read()
+    except OSError:
+        return None
+    candidates = []
+    for index, line in enumerate(payload.splitlines()):
+        try:
+            entry = json.loads(line)
+            raw_ts = entry.get('date') or entry.get('updated')
+            ts = datetime.fromisoformat(raw_ts.replace('Z', '+00:00'))
+            if ts.tzinfo is None:
+                ts = ts.replace(tzinfo=BUSINESS_TZ)
+            ts = ts.astimezone(BUSINESS_TZ)
+            if ts.date().isoformat() == as_of_date:
+                value = number(entry['global_composite'])
+                candidates.append((ts, index, value))
+        except (ValueError, TypeError, KeyError, AttributeError):
+            continue
+    if not candidates:
+        return None
+    ts, index, value = max(candidates)
+    return value, {'observed_at': ts.isoformat(), 'source': 'grv_history.jsonl',
+                   'source_sha256': hashlib.sha256(payload).hexdigest(), 'line': index + 1,
+                   'observation_rule': 'exact_business_date_latest_finite'}
+
+
+def _verify_legacy_quantitative(pred):
+    """Historical rule retained as reference only; excluded from verification and feedback."""
     metric    = pred.get("target_metric", "")
     direction = pred.get("target_direction", "")
     threshold = pred.get("target_threshold")
@@ -310,7 +365,10 @@ def check_and_generate_reweight_suggestions():
     且 Brier 均值经 Welch z 检验**显著大于**其余样本（z >= SIGNIFICANCE_Z）——
     即只有「确实更差」才下调，按 Brier 比值分档决定下调幅度。
     """
-    # Bug B 修复：按活跃校准版本过滤，避免不同模型版本预测混合计算 BSS。
+    # Quantitative feedback is disabled until independent-run attribution is implemented.
+    # The three complementary events from one run must never count as three trials.
+    # The existing separate propagation-path feedback is outside this function.
+    # Bug B 修复：按活跃 GRV 权重版本过滤。该 FK 不是 Agent 参数版本。
     # calibration_versions 表不存在时静默降级为不过滤（graceful degradation）。
     active_version_id = None
     try:
@@ -329,6 +387,7 @@ def check_and_generate_reweight_suggestions():
                 SELECT p.id, p.prediction_target_type, p.brier_score, p.final_prob
                 FROM predictions p
                 WHERE p.status = 'verified' AND p.brier_score IS NOT NULL
+                  AND p.type <> 'quantitative'
                   AND p.calibration_version_id = %s
                 ORDER BY p.verified_at DESC
             """, (active_version_id,)).fetchall()
@@ -337,6 +396,7 @@ def check_and_generate_reweight_suggestions():
                 SELECT p.id, p.prediction_target_type, p.brier_score, p.final_prob
                 FROM predictions p
                 WHERE p.status = 'verified' AND p.brier_score IS NOT NULL
+                  AND p.type <> 'quantitative'
                 ORDER BY p.verified_at DESC
             """).fetchall()
         pred_ids = [r["id"] for r in pred_rows]
@@ -495,6 +555,46 @@ def _read_current_weight(signal_name: str, target_type: str) -> float:
 
 # ── 准确率报告 ────────────────────────────────────────────────────────────────
 
+def _print_contract_report(rows):
+    cohorts = {}
+    rejected = 0
+    for row in rows:
+        if row.get('type') != 'quantitative' or row.get('contract_version') != CONTRACT_VERSION:
+            continue
+        try:
+            validate_prediction(row)
+            meta = row['contract_metadata']
+            evaluation = row['evaluation_metadata']
+            if (not isinstance(evaluation, dict) or evaluation.get('contract_version') != CONTRACT_VERSION or
+                    evaluation.get('event_direction') != row['target_direction']):
+                raise ValueError('missing binary evaluation provenance')
+            y = contract_outcome(meta['baseline'], evaluation['actual_value'], row['target_direction'])
+            score = contract_brier(row['final_prob'], y)
+            if number(evaluation.get('binary_outcome')) != number(y) or abs(float(row['brier_score']) - score) > 1e-6:
+                raise ValueError('stored score mismatch')
+            agent = meta['agent_calibration']
+            weight = meta.get('grv_weight_version') or {}
+            key = (row['target_direction'], agent['signature'], agent['params_hash'], weight.get('version_tag'))
+            group = cohorts.setdefault(key, {})
+            run_id = meta['run_id']
+            if run_id in group:
+                raise ValueError('duplicate event within one run')
+            group[run_id] = (score, row['final_prob'], y)
+        except (ValueError, TypeError, KeyError):
+            rejected += 1
+    print('新量化契约 v2：按事件/Agent 参数/GRV 权重分池，三事件不合并为独立样本')
+    if not cohorts:
+        print('  尚无可复算的新契约验证样本')
+    for (event, signature, params_hash, weight), runs in cohorts.items():
+        scores, probs, outcomes = zip(*runs.values())
+        print(f'  {event} / 参数 {params_hash[:12]} / 引擎 {signature[:12]} / 权重 {weight}: '
+              f'{len(runs)} 次运行，Brier={sum(scores)/len(scores):.6f}，锐度={_compute_sharpness(probs):.1%}')
+        bss = _compute_bss(list(scores), list(outcomes)) if len(runs) >= 20 else None
+        if bss is not None:
+            print(f'    BSS={bss:+.4f}（描述性统计；重叠预测窗口不代表独立试验）')
+    print(f'  不完整/不一致样本排除：{rejected}；新量化自动调权未启用')
+
+
 def print_accuracy_report():
     conn = get_connection()
     try:
@@ -504,7 +604,7 @@ def print_accuracy_report():
         status_counts = {r["status"]: r["cnt"] for r in rows}
 
         verified = conn.execute("""
-            SELECT brier_score, final_prob, target_direction, target_threshold, outcome_value
+            SELECT *
             FROM predictions
             WHERE status='verified' AND brier_score IS NOT NULL
         """).fetchall()
@@ -522,6 +622,13 @@ def print_accuracy_report():
     print(f"  已验证：{v_count}")
     print(f"  人工确认中：{status_counts.get('awaiting_human', 0)}")
 
+    _print_contract_report(verified)
+    legacy_quant = [r for r in verified if r.get('type') == 'quantitative'
+                    and r.get('contract_version') != CONTRACT_VERSION]
+    print(f'历史量化记录：{len(legacy_quant)} 条，原记录保留，未纳入新契约指标/调权')
+    verified = [r for r in verified if r.get('type') != 'quantitative']
+    v_count = len(verified)
+    print(f'地缘验证单独统计：{v_count} 条')
     if v_count < 5:
         print(f"\n已验证样本 < 5，统计指标尚无意义（需 ≥ 20 条才计算 BSS）")
         return
@@ -579,6 +686,7 @@ def run_monthly_verification():
                     outcome_value=result["outcome_value"],
                     brier_score=result["brier_score"],
                     verified_by="auto",
+                    evaluation_metadata=result.get('evaluation_metadata'),
                 )
                 auto_verified += 1
             else:

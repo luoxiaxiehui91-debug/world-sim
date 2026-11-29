@@ -21,6 +21,7 @@ from typing import Optional
 from core.world_state import MacroWorldState, apply_sentiment_delta
 from core.simulation import MacroSimModel, load_agents
 from core.agents.base import AgentParams
+from prediction_contract import event_statistics
 
 
 # ── 08-18 模块级动作字典（_extract_key_events 内部定义上提，供回填/自动验证复用）──
@@ -203,6 +204,8 @@ class PathResult:
     # 08-23 编年史：代表性单 run 的完整逐步快照（供 chronicler 生成读物；不进 md 报告）
     representative_history: list = field(default_factory=list)
     representative_run: int = -1
+    # Shared all-run M3 statistics, computed before path filtering.
+    grv_contract_statistics: dict = field(default_factory=dict)
 
 
 MIN_PATH_PROBABILITY = 0.05   # 低于此概率的路径不展开（设计文档确认10%，实测降至5%）
@@ -236,7 +239,7 @@ def _add_initial_noise(world: MacroWorldState, seed: int) -> MacroWorldState:
     for var, scale in noise_config.items():
         current = getattr(w, var, 0.0)
         noise   = rng.gauss(0, scale)
-        if var == "china_credit_impulse":
+        if var in ("china_credit_impulse", "market_sentiment"):
             setattr(w, var, max(-1.0, min(1.0, current + noise)))
         else:
             setattr(w, var, max(0.0, min(1.0, current + noise)))
@@ -598,6 +601,10 @@ def run_prediction(
         if (run_i + 1) % 20 == 0:
             print(f"  完成 {run_i+1}/{n_runs}...")
 
+    # Event probabilities use all runs at M3, not cluster means or filtered paths.
+    contract_stats = (event_statistics(grv_by_step[2], initial_world.grv, n_runs)
+                      if predict_steps >= 3 else {})
+
     # 检测分叉点
     bifurcation_step = _detect_bifurcation(grv_by_step)
     if bifurcation_step is not None:
@@ -715,6 +722,8 @@ def run_prediction(
 
     # 按概率降序排列
     paths.sort(key=lambda p: -p.probability)
+    for path in paths:
+        path.grv_contract_statistics = contract_stats
     # 08-17 政权更迭：更迭统计挂到所有路径（跨 run 聚合，非 per-path）
     if governance_stats and paths:
         for p in paths:

@@ -53,11 +53,6 @@ def _mk_world(sentiment: float) -> MacroWorldState:
     return w
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="审计发现 #9 HIGH correctness: _add_initial_noise else 分支把 market_sentiment "
-           "钳到 [0,1] 而非语义域 [-1,1]，抹掉悲观起点并注入正偏置",
-)
 def test_initial_noise_preserves_negative_sentiment_domain():
     start = -0.5
     perturbed = [

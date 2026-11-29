@@ -3,13 +3,24 @@
 > **如在 monorepo 中工作，先读根目录 [`../AGENTS.md`](../AGENTS.md)（系统全貌 + 阅读路径入口）。**
 > **跨项目知识库入口**：中央知识库 = `S:\docs\`（NAS 侧 `/vol2/1000/software/docs/`）；规则真源 = `S:\docs\AGENTS.md`（问题流程 / CHG 变更日志 / 文档写作规范）。改代码 / 部署后**必须按下方 §维护铁律 / §改代码后必须同步的文档中的 CHG 环节同步中央知识库**（2026-08-30 CHG 体系）。
 
+
+## 2026-11-29 量化契约与校准边界
+
+源码 v2.0.56 / 天玑 v1.0.14；部署状态与实测校准结果以根 STATUS.md 为准。
+正式量化使用三自然月 M3、完整 MC 样本和严格 ±5 边界；共享规则见
+shared/prediction_contract.py，操作说明见 docs/operations/prediction-contract-v2.md。
+缓存 v15 必须保存合格守卫、参数/hash与签名；旧v14/未知/未来/过期缓存不得用于正式预测。
+--predict-only、--force-activate-all、--as-of 自动走无外部副作用的沙盘；正式入口校准失败阻断。
+两个 Dockerfile 从仓库根构建：docker build -f macro-sim/Dockerfile -t macro-sim:latest .；
+天玑对应 -f macro-ji/Dockerfile。组件目录 compose 已配置根上下文。
+
 ## 项目概览
 
 世界推演系统仿真层（天璇）：**20个宏观角色**（13 金融 A1-A13 + 7 主权 S1-S7，08-18 扩展）在月度时间步长上互动演化，输出概率路径树。
 
 **定位**：macro-scan（天枢）发现信号 → macro-sim（天璇）演化未来（不是推理，是演化）
 
-**当前版本**：**v2.0.41**（2026-08-18）  
+**当前版本**：见 VERSION（本批源码 v2.0.56；部署证据见 STATUS.md）。下方8月内容为历史快照。
 **主要变更**（08-17/18 大版本，详见 CHANGELOG v2.0.41）：
 - **soul 政权分片**：`_resolve_soul_by_month`（simulation.py）——soul `regimes:` 时间片按历史月切换"当时政权风格"；5 主权红线阈值按 GRV 实测分布校准
 - **政权更迭引擎**：`core/governance.py` 内生事件（民主换届 / 长期执政继承 / 政变，`_gov_done` 一次性锁定）；`--as-of YYYY-MM` 情景开关
@@ -148,7 +159,7 @@ python run.py --predict-only --level 2 --event "测试"
 # 2. SSH 登录 NAS 后重建容器（macro-sim 为 COPY 模式镜像，必须重新 docker build）：
 #    ssh nas
 #    cd /vol2/1000/software/world-sim/macro-sim
-#    docker build -t macro-sim:latest .
+#    docker build -f Dockerfile -t macro-sim:latest ..
 #    docker compose up -d --force-recreate
 # 3. 若 deploy.sh 的 SSH 通道恢复（密码更新），仍可一键执行：
 bash /s/world-sim/deploy.sh macro-sim
@@ -168,7 +179,7 @@ git -C /s/world-sim -c http.proxy=http://192.168.31.108:7890 push origin main
 3. `config/agents.yaml` 通过 `COPY` 打包进镜像，**修改后需重新部署**（NAS 手动 docker build，见"修改工作流"）
 4. FRED 数据读取后需 ×100 转 bp（T10Y2Y / BAA10Y）
 5. 校准期误差计算权重（v2.0.20 起为**内生变量**权重）：market_sentiment×0.35 + bank_credit_tightening×0.30 + liquidity_premium×0.20 + em_capital_outflow×0.15（旧外生权重 grv×0.4+credit_spread×0.3+t10y2y×0.2+dff×0.1 已废弃）
-6. **部署铁律（08-21 教训）**：改 `run.py` / `config/` 等 **COPY 进镜像**的文件后，**必须**在 git 真源执行 `cd /vol2/1000/software/world-sim/macro-sim && docker build -t macro-sim:latest . && docker compose up -d --force-recreate`，否则改动不生效（容器跑旧代码）。**验收**：`docker inspect -f "{{.State.StartedAt}}" macro-sim` 晚于代码提交时间。改 git 不重建容器 = 未部署。
+6. **部署铁律（08-21 教训）**：改 `run.py` / `config/` 等 **COPY 进镜像**的文件后，**必须**在 git 真源执行 `在仓库 macro-sim 目录执行 docker build -f Dockerfile -t macro-sim:latest .. && docker compose up -d --force-recreate`，否则改动不生效（容器跑旧代码）。**验收**：`docker inspect -f "{{.State.StartedAt}}" macro-sim` 晚于代码提交时间。改 git 不重建容器 = 未部署。
 7. 路径概率 <5% 的路径不展开推演
 
 ### 改代码后必须同步的文档

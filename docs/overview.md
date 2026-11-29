@@ -1,10 +1,10 @@
 # 世界推演系统 · 总览
 
-> macro-scan v3.8.69（天枢）· macro-sim **v2.0.53**（天璇）· kaiyang v1.11.44（开阳）· macro-ji v1.0.0（天玑）· as-of 2026-10-10
+> macro-scan v3.8.69（天枢）· macro-sim **v2.0.56**（天璇）· kaiyang v1.11.44（开阳）· macro-ji v1.0.14（天玑）· 本批天璇/天玑源码更新2026-11-29；其他组件版本为旧快照
 >
 > ⏱ 本行只是快照（不断言版本）；权威版本记录 = 各子系统 `VERSION` 文件与 CHANGELOG。
 >
-> **当前状态与待部署事项** → 见 [`handover-history.md`](archive/handover-history.md)
+> **当前状态与待部署事项** → 见 [`STATUS.md`](../STATUS.md)
 > **权威版本记录** → 各子系统 CHANGELOG（本行仅总览快照，不断言版本；文档分治规范见 `docs/governance/document-governance.md`）
 
 ---
@@ -28,7 +28,7 @@ FRED / GPR / GDELT / 新闻（RSSHub :12000；crucix 已于 2026-08-12 退场：
                │ GRV告警时写 sim_trigger.json
                ▼
         ┌─────────────┐
-        │  macro-sim  │  仿真层（天璇）v2.0.53
+        │  macro-sim  │  仿真层（天璇）v2.0.56
         │              │  Monte Carlo×100 → 概率路径树 → ntfy手机
         └─────────────┘
                │ 落盘 data/*.json（只读契约文件）

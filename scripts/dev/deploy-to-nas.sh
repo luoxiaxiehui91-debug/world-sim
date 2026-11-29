@@ -31,7 +31,7 @@ deploy_scan() {
 
 deploy_sim() {
   echo "==> 部署 macro-sim（方案 A：仓库直构，2026-08-06 天璇双通道收敛）..."
-  ssh "${NAS}" "cd ${NAS_REPO_DIR:-/opt/world-sim}/macro-sim && docker build -t macro-sim:latest . && docker compose up -d --force-recreate"
+  ssh "${NAS}" "cd ${NAS_REPO_DIR:-/opt/world-sim}/macro-sim && docker build -f Dockerfile -t macro-sim:latest .. && docker compose up -d --force-recreate"
   echo "==> macro-sim 部署完成"
 }
 

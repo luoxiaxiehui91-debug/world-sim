@@ -17,6 +17,7 @@ import json
 from typing import Optional
 
 from core import llm_cfg
+from runtime_mode import is_sandbox
 
 try:
     from openai import OpenAI
@@ -58,6 +59,8 @@ def _get_sf_client():
         _sf_client = OpenAI(
             api_key=SILICONFLOW_KEY,
             base_url=SILICONFLOW_BASE_URL,
+            timeout=30.0,
+            max_retries=0,
         )
     return _sf_client
 
@@ -71,7 +74,7 @@ def _get_dynamic_client(base_url: str, api_key: str) -> Optional["OpenAI"]:
         return None
     key = base_url + "|" + api_key[:8]
     if key not in _dynamic_clients:
-        _dynamic_clients[key] = OpenAI(api_key=api_key, base_url=base_url)
+        _dynamic_clients[key] = OpenAI(api_key=api_key, base_url=base_url, timeout=30.0, max_retries=0)
     return _dynamic_clients[key]
 
 
@@ -112,6 +115,8 @@ def record_llm_usage(usage_id: str, model=None, ok: bool = True, err=None,
                      call_ms=None, platform=None, prompt_tokens=None,
                      completion_tokens=None, total_tokens=None):
     """写一行 LLM 账本。缺 WORLDSIM_APP_PW / DB 不可达 / 驱动缺失均静默返回，不 raise。"""
+    if is_sandbox():
+        return
     try:
         import psycopg
         pw = os.environ.get("WORLDSIM_APP_PW")
@@ -149,6 +154,8 @@ def call_llm(
     P2：平台/地址/模型由 core/llm_cfg 四层兜底链解析（代码零模型字面量）；
     配置解析失败或调用失败均返回空字符串，不抛异常。
     """
+    if is_sandbox():
+        return ""
     usage_id = "sim_narrative" if use_minimax else "sim_mc"
     try:
         client, model = _resolve_client(usage_id)

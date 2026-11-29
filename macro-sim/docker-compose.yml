@@ -1,6 +1,9 @@
 services:
   macro-sim:
     image: macro-sim:latest
+    build:
+      context: ..
+      dockerfile: macro-sim/Dockerfile
     container_name: macro-sim
     restart: unless-stopped
     networks:

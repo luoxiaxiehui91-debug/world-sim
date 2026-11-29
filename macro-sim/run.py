@@ -15,12 +15,19 @@ import time
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+from runtime_mode import is_sandbox, sandbox
+from prediction_contract import DIRECTIONS, due_at as contract_due_at, event_statistics
 
 
 NTFY_URL    = os.environ.get("NTFY_URL", "")
 REPORT_DIR  = Path(os.environ.get("REPORT_DIR", "/app/reports"))
 TRIGGER_PATH = Path("/app/macro_data/sim_trigger.json")
 _TRAJ_RETAIN = 20   # F1：报告目录内保留最近 N 份 *_grv_traj.json（天枢 export 只需最新一份）
+SANDBOX_DIR = Path(os.environ.get('SANDBOX_REPORT_DIR', '/app/output/sandbox'))
+
+
+def _report_dir():
+    return SANDBOX_DIR if is_sandbox() else REPORT_DIR
 
 
 # ── 完整仿真流程 ──────────────────────────────────────────
@@ -31,14 +38,17 @@ def run_full_simulation(
     config_path: str = "/app/config/agents.yaml",
     force_activate_all: bool = False,
     as_of_month: str | None = None,
+    force_recalibration: bool = False,
 ) -> dict:
     """
     完整仿真：校准（前50步）+ 预测（后50步）。
     返回结果摘要。
     """
     from core.world_state import load_from_macro_scan
-    from core.calibrator import run_calibration
+    from core.calibrator import run_calibration, calibration_is_qualified
     from core.bifurcation import run_prediction
+    if force_activate_all or as_of_month:
+        return run_predict_only(level, event, config_path, force_activate_all, as_of_month)
 
     print(f"\n{'='*60}")
     print(f"macro-sim v2 仿真启动")
@@ -76,9 +86,20 @@ def run_full_simulation(
 
     # ── 1. 校准循环（前50个月历史）────────────────────────
     print("\n[1/3] 校准循环（前50个月历史数据拟合）...")
-    calib_result = run_calibration(config_path=config_path)
+    calib_result = run_calibration(config_path=config_path, force_recalibration=force_recalibration)
     score = calib_result["score"]
     print(f"      校准评分：{score}/100")
+    if not calibration_is_qualified(calib_result):
+        result = {'status': 'blocked_calibration', 'score': score, 'n_paths': 0,
+                  'report_path': None, 'quality_status': calib_result.get('quality_status', 'unknown'),
+                  'guards': calib_result.get('guards', {})}
+        status_path = Path('/app/output/prediction_status.json')
+        status_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = status_path.with_suffix('.json.tmp')
+        tmp.write_text(json.dumps(result, ensure_ascii=False), encoding='utf-8')
+        tmp.replace(status_path)
+        print('[macro-sim] 正式预测已阻断：校准不合格或缺守卫证据')
+        return result
 
     # ── 2. 加载当前真实状态（预测起点）──────────────────────
     print("\n[2/3] 加载当前真实状态...")
@@ -117,12 +138,15 @@ def run_full_simulation(
         print(f"[WARN] sim_history JSONL 落盘失败（不阻断）: {_ce}")
 
     # ── 天玑存档钩子 ──────────────────────────────────────
-    _archive_to_tianji(world, paths, calib_result, event, level, report_path)
+    archive = _archive_to_tianji(world, paths, calib_result, event, level, report_path)
 
     # ── ntfy 推送 ─────────────────────────────────────────
-    _send_ntfy(world, calib_result, paths, report_path)
+    if archive['status'] in ('archived', 'duplicate'):
+        _send_ntfy(world, calib_result, paths, report_path)
 
     return {
+        'status': archive['status'],
+        'archive': archive,
         "score":       score,
         "n_paths":     len(paths),
         "report_path": str(report_path) if report_path else None,
@@ -133,8 +157,15 @@ def run_predict_only(
     level: int = 2,
     event: str = "快速测试",
     config_path: str = "/app/config/agents.yaml",
+    force_activate_all: bool = False,
+    as_of_month: str | None = None,
 ):
-    """跳过校准，直接用默认参数预测（快速测试用）"""
+    """Default-parameter sandbox: local artifacts, no calls/PG/notifications."""
+    with sandbox():
+        return _run_predict_only(level, event, config_path, force_activate_all, as_of_month)
+
+
+def _run_predict_only(level, event, config_path, force_activate_all=False, as_of_month=None):
     from core.world_state import load_from_macro_scan
     from core.bifurcation import run_prediction
 
@@ -148,6 +179,8 @@ def run_predict_only(
         n_runs=100,
         predict_steps=24,
         config_path=config_path,
+        force_activate_all=force_activate_all,
+        as_of_month=as_of_month,
     )
 
     calib_result = {"score": 0, "avg_error": 0, "param_changes": [], "error_series": []}
@@ -166,9 +199,8 @@ def run_predict_only(
                                    (_P(report_path).stem + "_sim_history_" + _pth.label + ".jsonl"))
     except Exception as _ce:
         print(f"[WARN] sim_history JSONL 落盘失败（不阻断）: {_ce}")
-    _archive_to_tianji(world, paths, calib_result, event, level, report_path)
-
-    _send_ntfy(world, calib_result, paths, report_path)
+    return {'status': 'sandbox', 'n_paths': len(paths), 'report_path': str(report_path),
+            'quantitative_archive': False}
 
 
 # ── 报告生成 ──────────────────────────────────────────────
@@ -200,7 +232,7 @@ def _write_grv_trajectory(paths: list, world, level: int, event: str, report_ste
     写失败仅告警不阻断（同 sim_history JSONL 落盘纪律 run_full_simulation 内）。
     """
     try:
-        REPORT_DIR.mkdir(parents=True, exist_ok=True)
+        _report_dir().mkdir(parents=True, exist_ok=True)
 
         # 24 个月标签：以生成时刻为锚，month 0 = 当前观测(baseline_grv)，轨迹为未来 1..N 月
         horizon = 0
@@ -243,8 +275,8 @@ def _write_grv_trajectory(paths: list, world, level: int, event: str, report_ste
             ],
         }
 
-        out_path = REPORT_DIR / f"{report_stem}_grv_traj.json"
-        tmp_path = REPORT_DIR / f".{report_stem}_grv_traj.json.tmp"
+        out_path = _report_dir() / f"{report_stem}_grv_traj.json"
+        tmp_path = _report_dir() / f".{report_stem}_grv_traj.json.tmp"
         with open(tmp_path, "w", encoding="utf-8") as f:
             json.dump(payload, f, ensure_ascii=False, indent=2)
         os.replace(tmp_path, out_path)   # 同目录原子 rename
@@ -252,7 +284,7 @@ def _write_grv_trajectory(paths: list, world, level: int, event: str, report_ste
 
         # retention：仅保留最近 N 份（export 只取最新一份；避免报告目录无限堆积）
         try:
-            traj_files = sorted(REPORT_DIR.glob("*_grv_traj.json"),
+            traj_files = sorted(_report_dir().glob("*_grv_traj.json"),
                                 key=lambda q: q.stat().st_mtime, reverse=True)
             for stale in traj_files[_TRAJ_RETAIN:]:
                 stale.unlink()
@@ -264,13 +296,13 @@ def _write_grv_trajectory(paths: list, world, level: int, event: str, report_ste
 
 def _write_report(world, calib_result: dict, paths: list, level: int, event: str,
                   regime_label: str = "", report_stem: str | None = None) -> Path | None:
-    REPORT_DIR.mkdir(parents=True, exist_ok=True)
+    _report_dir().mkdir(parents=True, exist_ok=True)
     score    = calib_result.get("score", 0)
     now_str  = datetime.now().strftime("%Y-%m-%d %H:%M")
     # F1：stem 由调用方算一次并同时传给 _write_grv_trajectory，避免两处 now() 漂移
     stem     = report_stem or (datetime.now().strftime("%Y-%m-%d_%H-%M") + f"_演化_L{level}_校准{score}")
     fname    = stem + ".md"
-    out_path = REPORT_DIR / fname
+    out_path = _report_dir() / fname
 
     # ── 参照值（用于判断高/低/升/降）──────────────────────
     GRV_HIST_P50 = 60.0   # 历史中位数估算
@@ -686,6 +718,8 @@ def _pg_connect_with_retry(psycopg_mod, pw: str):
 
 
 def _pg_conn():
+    if is_sandbox():
+        raise RuntimeError('sandbox cannot connect to production PG')
     """返回 PG 连接（search_path=tianji,public）；模块级缓存，连接丢失自动重连。
 
     psycopg 未安装或 WORLDSIM_APP_PW 缺失 → raise RuntimeError（fail-fast，不静默）。
@@ -721,6 +755,11 @@ def _archive_to_tianji(world, paths: list, calib_result: dict, event: str, level
     推演完成后把可验证预测写入 PG tianji.predictions / reasoning_trace（P0-D2 转 PG）。
     失败时 ntfy 告警 + return，不阻断主流程（保留去静默语义）。
     """
+    from core.calibrator import calibration_is_qualified
+    if is_sandbox():
+        return {'status': 'sandbox', 'archived': 0}
+    if not calibration_is_qualified(calib_result):
+        return {'status': 'blocked_calibration', 'archived': 0}
     import json as _json
     from datetime import timedelta, timezone
 
@@ -732,11 +771,13 @@ def _archive_to_tianji(world, paths: list, calib_result: dict, event: str, level
             _send_ntfy_simple("天璇预测存档失败", f"无法连接 worldsim-pg：{e}\nscenario 未落表，玉衡反馈链将无样本。")
         except Exception:
             pass
-        return
+        return {'status': 'archive_failed', 'archived': 0}
 
     try:
         now = datetime.now(timezone.utc)  # aware，psycopg 写 TIMESTAMPTZ 必须 aware（防 TZ 差 8h）
         scenario_id = f"sim_{now.strftime('%Y%m%d_%H%M')}_{event[:20]}"
+        conn.execute('SELECT pg_advisory_xact_lock(hashtext(%s)::bigint)',
+                     (f"sim:{now.strftime('%Y%m%d')}:{event[:20]}",))
         # v2.0.44 同日同事件存档去重（兜底）：当天同事件已存档则跳过
         _ev_like = event[:20].replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         _dup = conn.execute(
@@ -745,7 +786,7 @@ def _archive_to_tianji(world, paths: list, calib_result: dict, event: str, level
         ).fetchone()
         if _dup:
             print(f"[tianji] ⚠️ 同日同事件已存档（{event[:20]}），跳过存档防重放")
-            return
+            return {'status': 'duplicate', 'archived': 0}
         archived = 0
 
         def _prediction_id(ptype: str, path_label: str) -> str:
@@ -757,82 +798,67 @@ def _archive_to_tianji(world, paths: list, calib_result: dict, event: str, level
                 f"{scenario_id}|{path_label}|{ptype}".encode("utf-8")
             ).hexdigest()[:24]
 
+        stats = paths[0].grv_contract_statistics if paths else {}
+        from prediction_contract import number
+        if number(stats.get('baseline')) != number(world.grv):
+            raise ValueError('MC baseline differs from archived observation')
+        stats = event_statistics(stats.get('m3_values', []), world.grv, stats.get('sample_count'))
+        from core.calibrator import snapshot_hash
+        if calib_result.get('params_hash') != snapshot_hash(calib_result['agents']):
+            raise ValueError('calibration parameter provenance mismatch')
+        # This FK is the GRV weight version; Agent calibration has its own snapshot/hash.
+        weight_row = conn.execute(
+            'SELECT id, version_tag, params_snapshot FROM calibration_versions WHERE is_active = TRUE'
+        ).fetchone()
+        metadata = dict(stats,
+            run_id=scenario_id, source_id='macro-sim',
+            agent_calibration={key: calib_result.get(key) for key in
+                ('calib_version', 'signature', 'timestamp', 'params_hash', 'agents',
+                 'training_window', 'guards', 'score')},
+            grv_weight_version=dict(weight_row) if weight_row else None,
+            grv_weight_identity_role='active_at_archive_not_verified_observation_origin',
+            observation_rule='exact_business_date_latest_finite',
+            feedback_status='disabled_pending_independent_runs',
+        )
+        for event_direction in DIRECTIONS:
+            prob = stats['probabilities'][event_direction]
+            pred_id = _prediction_id('grv-v2', event_direction)
+            rule = {'up': '实际值 > 起点 + 5', 'down': '实际值 < 起点 - 5',
+                    'neutral': '起点 - 5 ≤ 实际值 ≤ 起点 + 5'}[event_direction]
+            cursor = conn.execute("""
+                INSERT INTO predictions
+                  (id, created_at, due_at, scenario_id, type, prediction_target_type,
+                   content, outcome_definition, target_metric, target_direction,
+                   target_threshold, b_prob, b_sample_count, final_prob, confidence_tier,
+                   time_horizon, status, calibration_version_id, contract_version, contract_metadata)
+                VALUES (%s,%s,%s,%s,'quantitative','grv_direction',%s,%s,
+                        'global_composite',%s,%s,%s,%s,%s,'LOW','quarterly','pending',%s,2,%s::jsonb)
+                ON CONFLICT (id) DO NOTHING RETURNING id
+            """, (
+                pred_id, now, contract_due_at(now), scenario_id,
+                f'{event}：三自然月后 GRV {event_direction} 事件概率 {prob:.1%}，起点 {stats["baseline"]}，{rule}',
+                f'UTC+8 到期日最后有效 global_composite 观测；{rule}；缺当日观测等待数据',
+                event_direction, world.grv, prob, stats['sample_count'], prob,
+                weight_row['id'] if weight_row else None,
+                _json.dumps(metadata, ensure_ascii=False, allow_nan=False),
+            ))
+            if cursor.fetchone() is None:
+                continue
+            conn.execute("""
+                INSERT INTO reasoning_trace
+                  (prediction_id, agent_id, input_signals, historical_match,
+                   confidence_basis, llm_adjustment, causal_chains, reasoning)
+                VALUES (%s,'macro-sim',%s,%s,'full_mc_event_frequency',0,%s,%s)
+            """, (
+                pred_id, _json.dumps([{'signal_name': 'grv', 'value': world.grv, 'weight': 1.0}]),
+                f'校准评分 {calib_result["score"]}/100；Agent 参数 {calib_result["params_hash"]}',
+                '[]', f'M3 全 MC 样本 {stats["counts"][event_direction]}/{stats["sample_count"]}；{rule}',
+            ))
+            archived += 1
+
         for path in paths:
             if path.probability < 0.05:
                 continue
-
-            # ── 1. GRV 方向性预测（自动验证，3 个月时间窗口）────────────────
-            if hasattr(path, "final_grv_mean") and path.final_grv_mean is not None:
-                grv_diff = path.final_grv_mean - world.grv
-                if grv_diff > 5:
-                    direction, conf_tier = "up", "HIGH" if path.probability > 0.3 else "LOW"
-                elif grv_diff < -5:
-                    direction, conf_tier = "down", "HIGH" if path.probability > 0.3 else "LOW"
-                else:
-                    direction, conf_tier = "neutral", "VERY_LOW"
-
-                due_at = (now + timedelta(days=90)).isoformat()  # 3 个月验证窗口
-                pred_id = _prediction_id("grv", path.label)
-
-                conn.execute("""
-                    INSERT INTO predictions
-                      (id, created_at, due_at, scenario_id, type, prediction_target_type,
-                       content, outcome_definition, target_metric, target_direction,
-                       target_threshold, b_prob, b_sample_count,
-                       final_prob, confidence_tier, time_horizon, status)
-                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
-                    ON CONFLICT (id) DO NOTHING
-                """, (
-                    pred_id,
-                    now.isoformat(),
-                    due_at,
-                    scenario_id,
-                    "quantitative",
-                    "grv_direction",
-                    (f"{event} 情景下，{path.label}路径（{path.probability:.0%}）："
-                     f"3个月后 GRV global_composite 预计 {direction}（当前 {world.grv:.1f}，"
-                     f"仿真终值 {path.final_grv_mean:.1f}）"),
-                    (f"3个月后 grv_history.jsonl 中 global_composite 变化幅度"
-                     f"{'超过' if direction != 'neutral' else '不超过'} +5/-5 阈值"),
-                    "global_composite",  # D12 fix: target_metric 与 content/outcome_definition 一致
-                    direction,
-                    round(world.grv, 1),          # target_threshold = 当前基准
-                    round(path.probability, 4),    # b_prob
-                    100,                           # b_sample_count = MC 次数
-                    round(path.probability, 4),    # final_prob
-                    conf_tier,
-                    "quarterly",
-                    "pending",
-                ))
-
-                # 推理溯源
-                causal_chains = [
-                    {"chain_id": f"chain_{i:02d}",
-                     "nodes": [ev.get("event", ""), "GRV变化"],
-                     "confidence": ev.get("frequency", 0.5),
-                     "source": "simulation"}
-                    for i, ev in enumerate(path.key_events[:5])
-                ]
-                conn.execute("""
-                    INSERT INTO reasoning_trace
-                      (prediction_id, agent_id, input_signals, historical_match,
-                       confidence_basis, llm_adjustment, causal_chains, reasoning)
-                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
-                """, (
-                    pred_id,
-                    "macro-sim",
-                    _json.dumps([
-                        {"signal_name": "grv",           "value": world.grv,           "weight": 1.0},
-                        {"signal_name": "credit_spread",  "value": world.credit_spread, "weight": 0.5},
-                        {"signal_name": "t10y2y",         "value": world.t10y2y,        "weight": 0.3},
-                    ], ensure_ascii=False),
-                    f"校准评分{calib_result.get('score', 0)}/100",
-                    "historical_freq",
-                    0.0,
-                    _json.dumps(causal_chains, ensure_ascii=False),
-                    f"仿真路径：{path.label}，触发事件：{event}，GRV变化{grv_diff:+.1f}",
-                ))
-                archived += 1
 
             # ── 2. 地缘关键事件（人工验证，6 个月窗口）──────────────────────
             for ev in path.key_events[:2]:
@@ -877,10 +903,12 @@ def _archive_to_tianji(world, paths: list, calib_result: dict, event: str, level
                 archived += 1
 
         conn.commit()
+        archive_result = {'status': 'archived', 'archived': archived, 'scenario_id': scenario_id}
         print(f"[tianji] ✅ 存档 {archived} 条预测 → PG tianji.predictions  scenario_id={scenario_id}")
 
     except Exception as e:
         print(f"[tianji] 存档失败（不影响主流程）：{e}")
+        archive_result = {'status': 'archive_failed', 'archived': 0}
         import traceback; traceback.print_exc()
         # A1 (2026-08-15, QA 实测): 事务失败后连接处于 aborted 态（InFailedSqlTransaction），
         # psycopg 要求先 rollback 才能继续——先 rollback 清 aborted 事务（close 前安全收尾），
@@ -900,6 +928,9 @@ def _archive_to_tianji(world, paths: list, calib_result: dict, event: str, level
         _invalidate_pg_conn()  # A1: close 后同步清缓存，避免缓存仍指向已关/aborted 连接
 
 
+    return archive_result
+
+
 # ── 天玑 V1 评分 ──────────────────────────────────────────
 
 
@@ -908,6 +939,8 @@ def _archive_to_tianji(world, paths: list, calib_result: dict, event: str, level
 
 def _send_ntfy_simple(title: str, message: str):
     """轻量 ntfy 推送（天玑评分等单行通知用）。"""
+    if is_sandbox():
+        return
     try:
         req = urllib.request.Request(
             NTFY_URL,
@@ -922,6 +955,8 @@ def _send_ntfy_simple(title: str, message: str):
 
 
 def _send_ntfy(world, calib_result: dict, paths: list, report_path=None):
+    if is_sandbox():
+        return
     score = calib_result.get("score", 0)
     score_str = f"校准{score}分" if score > 0 else "跳过校准"
 
@@ -962,6 +997,7 @@ if __name__ == "__main__":
     parser.add_argument("--daemon",       action="store_true", help="守护模式")
     parser.add_argument("--run",          action="store_true", help="手动触发一次完整仿真")
     parser.add_argument("--predict-only", action="store_true", help="跳过校准直接预测（测试）")
+    parser.add_argument('--retry-calibration', action='store_true', help='人工重新校准一次，绕过缓存/失败冷却')
     parser.add_argument("--level",        type=int, default=2)
     parser.add_argument("--event",        type=str, default="手动触发")
     parser.add_argument("--force-activate-all", action="store_true",
@@ -1065,7 +1101,7 @@ if __name__ == "__main__":
                     else:
                         run_full_simulation(level=level, event=event, config_path=CONFIG_PATH,
                                             force_activate_all=args.force_activate_all,
-                                            as_of_month=args.as_of)
+                                            as_of_month=args.as_of, force_recalibration=args.retry_calibration)
                         _last_processed_date = _today
                         _last_processed_event = event
                 except Exception as e:
@@ -1086,7 +1122,7 @@ if __name__ == "__main__":
     elif args.run:
         run_full_simulation(level=args.level, event=args.event, config_path=CONFIG_PATH,
                             force_activate_all=args.force_activate_all,
-                            as_of_month=args.as_of)
+                            as_of_month=args.as_of, force_recalibration=args.retry_calibration)
 
     elif args.predict_only:
         run_predict_only(level=args.level, event=args.event, config_path=CONFIG_PATH)

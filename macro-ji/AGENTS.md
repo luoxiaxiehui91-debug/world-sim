@@ -1,11 +1,19 @@
 # macro-ji — AI 工作入口（天玑验证评估层）
 
-> 容器：`macro-scan-tianji-1` · 镜像：`macro-tianji:latest` · 版本：**v1.0.13**（2026-11-01 权重写回改 ruamel round-trip，保住 60 行注释 + 写前自动备份；CHG-20261101T100700）｜ v1.0.12：权重写回落盘修复：`Path+str` TypeError 与只读挂载双重阻断，两脚本末行加 `[SUMMARY]` 规模数；CHG-20261029T223321）｜ v1.0.11：T3 LLM 评判成本防线 —— `window_total` 拆分真实覆盖数/prompt 样本数，修 `outcome=0` 分支永不可达；LLM 判定失败加重试上限 3 次防重复烧 token）｜ v1.0.10：Brier 权重下调判据方向修正 + 统计显著性门槛（Welch z≥1.96、样本量 8→30、全量样本替代 `[:8]`、调幅按比值分档；可调参数集中于文件头）｜ v1.0.9：全量审查确定性缺陷修复（`tianji_db.py` `scored.sort()` 缺 key：`hours_age=999` 使 score 相同 → 比较 dict 抛 TypeError）｜ v1.0.8：P3③ LLM 调用补记账 —— verify_llm 写入 `public.llm_token_usage`（v1.0.1–v1.0.7 见 CHANGELOG.md）
+> 容器：`macro-scan-tianji-1` · 镜像：`macro-tianji:latest` · 版本：**v1.0.14**（2026-11-29 量化契约修复；历史 v1.0.13 于2026-11-01 权重写回改 ruamel round-trip，保住 60 行注释 + 写前自动备份；CHG-20261101T100700）｜ v1.0.12：权重写回落盘修复：`Path+str` TypeError 与只读挂载双重阻断，两脚本末行加 `[SUMMARY]` 规模数；CHG-20261029T223321）｜ v1.0.11：T3 LLM 评判成本防线 —— `window_total` 拆分真实覆盖数/prompt 样本数，修 `outcome=0` 分支永不可达；LLM 判定失败加重试上限 3 次防重复烧 token）｜ v1.0.10：Brier 权重下调判据方向修正 + 统计显著性门槛（Welch z≥1.96、样本量 8→30、全量样本替代 `[:8]`、调幅按比值分档；可调参数集中于文件头）｜ v1.0.9：全量审查确定性缺陷修复（`tianji_db.py` `scored.sort()` 缺 key：`hours_age=999` 使 score 相同 → 比较 dict 抛 TypeError）｜ v1.0.8：P3③ LLM 调用补记账 —— verify_llm 写入 `public.llm_token_usage`（v1.0.1–v1.0.7 见 CHANGELOG.md）
 > 代码目录：`/vol2/1000/software/world-sim/macro-ji/`（NAS 仓库）
 
 > **跨项目知识库入口**：中央知识库 = `S:\docs\`（NAS 侧 `/vol2/1000/software/docs/`）；规则真源 = `S:\docs\AGENTS.md`（问题流程 / CHG 变更日志 / 文档写作规范）。改代码 / 部署后**必须按文末「七、中央知识库同步（触发条件 + 指针）」同步中央知识库**（2026-08-30 CHG 体系）。
 
 ---
+
+## 2026-11-29 验证边界
+
+新量化只验证契约v2，不把历史量化改成新声明；±5端点中性，三自然月末业务日观测。
+量化实际值与二元结果分存，评分按事件/参数/权重分池，量化自动调权等待独立样本设计。
+传播路径反馈仍由 verify_hypothesis 独立执行。部署前用 tianji_db.run_migration 增量加列。
+构建上下文改为仓库根；COPY 内含 shared 契约模块，依赖约束锁定本批前生产版本。
+根 STATUS.md 是部署与校准运行状态入口。
 
 ## 一、系统定位
 
@@ -62,8 +70,8 @@ docker exec macro-scan-tianji-1 ps aux | grep verify_watchdog
 
 | 目标 | 命令 |
 |------|------|
-| 查看共享 DB 表结构与计数 | `docker exec macro-scan-tianji-1 python3 -c "import sqlite3;c=sqlite3.connect('/app/macro_data/forecast_tracker.db');[print(t, c.execute(f'SELECT COUNT(*) FROM {t}').fetchone()[0]) for t in [r[0] for r in c.execute(\"SELECT name FROM sqlite_master WHERE type='table'\")]]"` |
-| 看预测状态 | `docker exec macro-scan-tianji-1 python3 -c "import sqlite3;c=sqlite3.connect('/app/macro_data/forecast_tracker.db');[print(r) for r in c.execute('SELECT id,type,status,brier_score,verified_by FROM predictions')]"` |
+| 查看预测状态与数量 | docker exec macro-scan-tianji-1 python3 tianji_verifier.py --status |
+| 准确率与新量化分池报告 | docker exec macro-scan-tianji-1 python3 tianji_verifier.py --report |
 | 看触发文件 | `cat /vol2/1000/software/macro-scan/data/tianji_trigger.json` |
 | 看验证日志 | `docker logs macro-scan-tianji-1 --tail 50` |
 | 准确率报告 | `docker exec macro-scan-tianji-1 python3 tianji_verifier.py --report` |
@@ -77,7 +85,7 @@ docker exec macro-scan-tianji-1 ps aux | grep verify_watchdog
 
 | 红线 | 说明 |
 |------|------|
-| **共享 DB 只经 `tianji_db.py` 访问** | `forecast_tracker.db` 与天璇共用同一 inode（WAL 三写者共存）。任何读写必须走 `tianji_db.py` 的 `get_connection()`（WAL + foreign_keys ON），禁裸 sqlite3 直连、禁锁库、禁删除重建 |
+| **共享DB经tianji_db.py访问** | 生产为worldsim-pg tianji schema；禁止SQLite回退、删除重建或改写历史声明。 |
 | **config 写回须经玉衡审批** | `grv_weights.yaml` 写回只允许 `weight_matrix.apply_weight_adjustment()`（双层 clip 强制）；生成建议走 `tianji_verifier.check_and_generate_reweight_suggestions()` → `pending_weight_adjustments.json` → 人工审批 `approve_adjustment()`。禁止绕过约束直接改 yaml |
 | **T2 触发协议勿改** | 调度链路（天枢 scheduler `tianji_trigger` 0942 job → `write_tianji_trigger.py` → watchdog 轮询）是既定契约。batch_id 幂等键、processed 标记、`last_result` 回写字段结构不可随意变更；改协议须同步天枢侧（`macro-scan/核心代码/`） |
 | **触发文件勿动 inode 契约** | `tianji_trigger.json` 必须走**目录挂载 + tmp → os.rename 原子写**（防半写），禁单文件 bind mount、禁直接 overwrite 既有 inode；watchdog 侧同样遵守 |

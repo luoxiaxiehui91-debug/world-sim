@@ -9,8 +9,8 @@ services:
       - default
       - worldsim_default
     build:
-      context: .
-      dockerfile: Dockerfile
+      context: ..
+      dockerfile: macro-ji/Dockerfile
     environment:
       - SILICONFLOW_API_KEY=${SILICONFLOW_API_KEY}
       # P2（CHG-20261010T231251）：VERIFY_LLM_MODEL 删除 —— 模型名只写配置（llm_cfg 四层链解析），

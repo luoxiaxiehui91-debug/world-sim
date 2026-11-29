@@ -10,7 +10,8 @@ tianji_db.py — 天玑数据库基础操作（P0-D2 转 PG：直连 worldsim-pg
 """
 
 import os
-from datetime import datetime, timezone, timezone
+import json
+from datetime import datetime, timezone
 
 try:
     import psycopg
@@ -63,8 +64,13 @@ def get_connection():
 
 
 def run_migration():
-    """PG 模式无需 SQLite 迁移：schema 由 03_b0_schema.sql 持有（PG 无 CHECK 约束、无 DDL 需容器维护）。"""
-    print("[tianji_db] PG 模式无需 SQLite 迁移（schema 由 03_b0_schema.sql 持有）")
+    """Idempotent additive contract migration; leaves every historical claim intact."""
+    with get_connection() as conn:
+        conn.execute("SET LOCAL lock_timeout = '5s'")
+        conn.execute("ALTER TABLE tianji.predictions ADD COLUMN IF NOT EXISTS contract_version INTEGER")
+        conn.execute("ALTER TABLE tianji.predictions ADD COLUMN IF NOT EXISTS contract_metadata JSONB")
+        conn.execute("ALTER TABLE tianji.predictions ADD COLUMN IF NOT EXISTS evaluation_metadata JSONB")
+    print('[tianji_db] 量化契约增量列就绪；旧行未回填/未改写')
 
 
 # ── 校准版本管理 ──────────────────────────────────────────────────────────────
@@ -334,6 +340,7 @@ def update_prediction_verified(
     brier_skill_score: float = None,
     verified_by: str = "auto",
     human_note: str = None,
+    evaluation_metadata: dict = None,
 ):
     conn = get_connection()
     try:
@@ -345,9 +352,12 @@ def update_prediction_verified(
                 brier_skill_score = %s,
                 verified_at = CURRENT_TIMESTAMP,
                 verified_by = %s,
-                human_note = %s
-            WHERE id = %s
-        """, (outcome_value, brier_score, brier_skill_score, verified_by, human_note, prediction_id))
+                human_note = %s,
+                evaluation_metadata = %s::jsonb
+            WHERE id = %s AND status IN ('pending', 'awaiting_human')
+        """, (outcome_value, brier_score, brier_skill_score, verified_by, human_note,
+                json.dumps(evaluation_metadata, ensure_ascii=False, allow_nan=False)
+                if evaluation_metadata is not None else None, prediction_id))
         conn.commit()
     finally:
         conn.close()

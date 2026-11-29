@@ -1,11 +1,11 @@
 # macro-sim 开发进度
 
-> 最后更新：2026-08-07  
-> 当前版本：v2.0.24
+> 最后更新：2026-11-29
+> 当前源码版本：v2.0.56；部署状态见 ../../STATUS.md
 
 ---
 
-## 当前状态：v2.0.24 已部署 + A 类主权 Agent 激活（08-07）
+## 历史状态（08-07）：v2.0.24 已部署 + A 类主权 Agent 激活（08-07）
 
 系统已完成从 v1（废弃）到 v2（正式）的重设计，部署在 NAS，daemon 模式运行中。08-07 激活 A 类主权 Agent（S1-S5，soul 驱动派系决策），并修复 calibrator 新旧代码覆盖（D2/D3 fix 恢复生效 + _self_check）。**下一步：天璇 v3 soul 化重构**（设计文档 `docs/tianxuan-v3-soul-redesign.md` v1.3，待拍板后按三阶段实施）。
 
@@ -86,6 +86,7 @@ echo '{"level":3,"event":"手动触发"}' > \
 
 | 版本 | 日期 | 主要变化 |
 |---|---|---|
+| v2.0.56 | 2026-11-29 | M3完整MC事件契约、校准硬闸/持久缓存、无副作用沙盘；对应本批CHG |
 | v2.0.23 | 2026-08-04 | 天玑 V1 验证链路迁移：删除 run_scoring()/_TIANJI_DDL（天玑独立容器 macro-ji v1.0.0 接管验证），保留 _archive_to_tianji 归档；标注 _write_json/_send_ntfy_simple 孤儿代码；sim_log.db 目录→文件修复 |
 | v2.0.22 | 2026-08-04 | B+A/NOVEL Sprint-2：A2/A3/A6 soul 文件预位激活；慢变量 irp/ucri/gci 注入 MacroWorldState；D6 校准缓存（<7天跳过50步）|
 | v2.0.21 | 2026-08-03 | B+A/NOVEL Sprint-1：SovereignAgent 基类 + Board 关系矩阵 + EnergyGovSovereignAgent（A4）+ 3 个主权 soul 文件 |

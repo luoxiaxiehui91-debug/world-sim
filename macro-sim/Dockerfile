@@ -13,22 +13,23 @@ WORKDIR /app
 RUN sed -i 's|deb.debian.org|mirrors.ustc.edu.cn|g' /etc/apt/sources.list.d/debian.sources 2>/dev/null || \
     sed -i 's|deb.debian.org|mirrors.ustc.edu.cn|g' /etc/apt/sources.list 2>/dev/null || true && \
     apt-get update -q && apt-get install -y -q fonts-wqy-zenhei tzdata && rm -rf /var/lib/apt/lists/*
+COPY shared/prediction_contract.py shared/runtime_mode.py /app/
 ENV TZ=Asia/Shanghai
 
 # 安装依赖（用国内 pip 镜像）
-COPY requirements.txt .
+COPY macro-sim/requirements.txt macro-sim/requirements.lock ./
 ARG PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/
-RUN pip install --no-cache-dir -i ${PIP_INDEX_URL} -r requirements.txt
+RUN pip install --no-cache-dir -i ${PIP_INDEX_URL} -r requirements.txt -c requirements.lock
 
 # 复制源码
-COPY run.py ./
-COPY verify_human.py ./
-COPY backfill_criteria.py ./
-COPY core/ ./core/
-COPY config/ ./config/
-COPY souls/ ./souls/
-COPY scripts/ ./scripts/
-COPY VERSION ./
+COPY macro-sim/run.py ./
+COPY macro-sim/verify_human.py ./
+COPY macro-sim/backfill_criteria.py ./
+COPY macro-sim/core/ ./core/
+COPY macro-sim/config/ ./config/
+COPY macro-sim/souls/ ./souls/
+COPY macro-sim/scripts/ ./scripts/
+COPY macro-sim/VERSION ./
 
 # 输出目录
 RUN mkdir -p /app/output /app/reports
