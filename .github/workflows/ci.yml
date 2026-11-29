@@ -19,6 +19,7 @@ on:
 env:
   PYTHONUTF8: "1"
   PYTHONIOENCODING: "utf-8"
+  PYTHONPATH: ${{ github.workspace }}/shared
 
 jobs:
   kaiyang:
@@ -74,11 +75,11 @@ jobs:
       - name: Install deps
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          pip install -r requirements.txt -c requirements.lock
           pip install pytest pytest-timeout
       - name: pytest
         # --timeout 为兜底：防止任何联网/阻塞测试无限挂起拖死 CI
-        run: python -m pytest tests -q -p no:cacheprovider --timeout=120
+        run: python -m pytest tests ../shared/tests -q -p no:cacheprovider --timeout=120
 
   macro-ji:
     name: macro-ji (pytest)
@@ -96,7 +97,7 @@ jobs:
       - name: Install deps
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          pip install -r requirements.txt -c requirements.lock
           pip install pytest pytest-timeout
       - name: pytest
         run: python -m pytest tests -q -p no:cacheprovider --timeout=120
@@ -119,6 +120,8 @@ jobs:
         # 已随 wheels/ 目录入库 → 用 --find-links 从本地 wheel 安装。
         run: |
           python -m pip install --upgrade pip
+          sudo apt-get update
+          sudo apt-get install -y libxml2-dev libxslt1-dev
           pip install -r requirements.txt --find-links wheels
           pip install pytest pytest-timeout
       - name: pytest

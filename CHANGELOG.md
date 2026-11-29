@@ -17,6 +17,12 @@
 
 ## [Unreleased]
 
+### 2026-11-30 · CI运行环境与共享契约
+
+- Python job将仓库shared目录加入模块搜索路径，天璇同时运行shared/tests；修复源码测试找不到prediction_contract/runtime_mode的collection失败。
+- 天璇/天玑CI沿用已有requirements.lock，避免与已验收生产依赖漂移；天枢安装lxml源码构建需要的libxml2/libxslt开发包。
+- 保留现有job名称、测试时限和全部断言；真实GitHub执行与发布状态见根STATUS.md及夜间报告，不以配置修改冒充CI通过。
+
 ### Added
 
 - **Git push 纪律（本地两层门禁）**：新增 `.githooks/pre-commit` 与 `.githooks/pre-push`，纳入版本控制随仓库分发，启用方式 `git config core.hooksPath .githooks`。
