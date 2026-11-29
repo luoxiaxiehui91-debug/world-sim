@@ -14,6 +14,7 @@ import os
 import re
 import time
 import json
+from contextlib import closing
 from typing import Optional
 
 from core import llm_cfg
@@ -146,6 +147,9 @@ def call_llm(
     max_retries: int = 2,
     temperature: float = 0.4,
     max_tokens: int = 256,
+    stream: bool = False,
+    total_timeout: float = None,
+    diagnostics: dict = None,
 ) -> str:
     """
     调用 LLM，返回原始文本。
@@ -164,31 +168,83 @@ def call_llm(
         record_llm_usage(usage_id, ok=False, err=f"配置解析失败: {e}")
         return ""
 
-    _t0 = time.time()
+    _t0 = time.monotonic()
+    deadline = _t0 + total_timeout if total_timeout is not None else None
     for attempt in range(max_retries):
+        first_ms = None
+        reasoning_chars = 0
+        finish = None
+        stage = 'request'
         try:
+            if deadline is not None and time.monotonic() >= deadline:
+                raise TimeoutError('LLM total request budget exhausted')
+            request_options = {}
+            if stream and deadline is not None:
+                # A reasoning model may be silent for more than the client's
+                # normal 30s read timeout, even when stream=True. Use the SDK's
+                # per-request timeout; other callers keep their normal timeout.
+                request_options['timeout'] = min(90.0, deadline - time.monotonic())
             resp = client.chat.completions.create(
                 model=model,
                 messages=[{"role": "user", "content": prompt}],
                 temperature=temperature,
                 max_tokens=max_tokens,
+                stream=stream,
+                **request_options,
             )
-            _u = getattr(resp, "usage", None)
+            stage = 'stream' if stream else 'response'
+            if stream:
+                parts = []
+                _u = None
+                with closing(resp):
+                    for chunk in resp:
+                        if deadline is not None and time.monotonic() >= deadline:
+                            raise TimeoutError('LLM total request budget exhausted')
+                        if first_ms is None:
+                            first_ms = int((time.monotonic() - _t0) * 1000)
+                        if getattr(chunk, 'usage', None) is not None:
+                            _u = chunk.usage
+                        for choice in chunk.choices:
+                            if choice.delta.content:
+                                parts.append(choice.delta.content)
+                            reasoning_chars += len(getattr(choice.delta, 'reasoning_content', '') or '')
+                            if choice.finish_reason:
+                                finish = choice.finish_reason
+                text = ''.join(parts)
+                if finish is None:
+                    raise ValueError('LLM stream ended without a completion marker')
+            else:
+                _u = getattr(resp, 'usage', None)
+                text = resp.choices[0].message.content or ''
+                finish = resp.choices[0].finish_reason
+            if diagnostics is not None:
+                diagnostics.update(model=model, platform=_platform_of(usage_id), stream=stream,
+                    attempts=attempt+1, finish_reason=finish, content_chars=len(text),
+                    reasoning_chars=reasoning_chars, first_chunk_ms=first_ms,
+                    elapsed_ms=int((time.monotonic()-_t0)*1000),
+                    usage=_u.model_dump() if _u is not None else None)
             record_llm_usage(
                 usage_id, model=model, ok=True,
-                call_ms=int((time.time() - _t0) * 1000),
+                call_ms=int((time.monotonic() - _t0) * 1000),
                 prompt_tokens=getattr(_u, "prompt_tokens", None),
                 completion_tokens=getattr(_u, "completion_tokens", None),
                 total_tokens=getattr(_u, "total_tokens", None),
             )
-            return resp.choices[0].message.content or ""
+            return text
         except Exception as e:
-            if attempt < max_retries - 1:
+            if diagnostics is not None:
+                diagnostics.update(error_type=type(e).__name__, attempts=attempt+1,
+                    model=model, platform=_platform_of(usage_id), stream=stream,
+                    stage=stage, first_chunk_ms=first_ms, reasoning_chars=reasoning_chars,
+                    finish_reason=finish,
+                    elapsed_ms=int((time.monotonic()-_t0)*1000))
+            if attempt < max_retries - 1 and (deadline is None or time.monotonic()+1 < deadline):
                 time.sleep(1)
             else:
                 print(f"[LLM 调用失败 {model}] {e}")
                 record_llm_usage(usage_id, model=model, ok=False, err=e,
-                                 call_ms=int((time.time() - _t0) * 1000))
+                                 call_ms=int((time.monotonic() - _t0) * 1000))
+                break
     return ""
 
 

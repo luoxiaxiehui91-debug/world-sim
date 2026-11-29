@@ -138,8 +138,9 @@ TUNING_STATE_PATH = Path("/app/data/calib_tuning_state.json")
 # yen_carry bleed 封顶 vix_delta<17）再次改变引擎动力学与 A2 决策（EASE wrong 8→0、
 # TIGHTEN wrong 16→12、silence 3/5≤0.50、credit 回 eligible 池）→ bump 14（防 <7 天命中
 # v13 引擎缓存自证；qa-r2 反作弊门）
-CACHE_VERSION = 15
+CACHE_VERSION = 19
 CACHE_PATH = Path('/app/output/calibration_cache.json')
+PROBE_BASELINE_PATH = Path('/app/output/baseline_v2030b.json')
 FAILURE_PATH = Path('/app/output/calibration_last_failure.json')
 FAILED_RETRY_SECONDS = 86400
 LLM_FAILURE_LIMIT = 3
@@ -150,7 +151,7 @@ def snapshot_hash(value):
                                      allow_nan=False, separators=(',', ':')).encode('utf-8')).hexdigest()
 
 
-def calibration_signature(config_path, calib_steps=50):
+def calibration_signature(config_path, calib_steps=50, seed=42):
     """Engine/config/souls identity; daily data hashes are provenance, not a TTL reset."""
     root = Path(__file__).resolve().parent
     config = Path(config_path).resolve()
@@ -162,18 +163,31 @@ def calibration_signature(config_path, calib_steps=50):
         import importlib.util
         spec = importlib.util.find_spec(name[:-3])
         files.append(('shared/' + name, Path(spec.origin)))
-    digest = hashlib.sha256(str((CACHE_VERSION, calib_steps)).encode('ascii'))
+    files.append(('acceptance/run_probe_acceptance.py', root.parent/'scripts/run_probe_acceptance.py'))
+    if PROBE_BASELINE_PATH.is_file():
+        files.append(('acceptance/baseline',PROBE_BASELINE_PATH))
+    from core import llm_cfg
+    try:
+        resolved = llm_cfg.resolve('sim_mc')
+        route = {key: resolved[key] for key in ('platform', 'base_url', 'model')}
+    except ValueError:
+        route = {'status': 'unresolved'}
+    digest = hashlib.sha256(str((CACHE_VERSION, calib_steps, seed, PROBE_BASELINE_PATH.is_file())).encode('ascii') +
+                            snapshot_hash(route).encode('ascii'))
     for label, path in files:
         digest.update(label.encode('utf-8') + b'\0' + path.read_bytes() + b'\0')
     return digest.hexdigest()
 
 
-def calibration_is_qualified(result):
+def _basic_calibration_is_qualified(result):
     """Existing A/B/C gates and frozen 60-point acceptance line. Unknown fails closed."""
     if not isinstance(result, dict):
         return False
     guards = result.get('guards')
     score = result.get('score')
+    if (type(result.get('calib_steps')) is not int or result['calib_steps'] < 50 or
+            result.get('completed_steps') != result['calib_steps'] or result.get('abort_reason')):
+        return False
     if (not isinstance(guards, dict) or guards.get('all_pass') is not True or
             isinstance(score, bool) or not isinstance(score, (int, float)) or
             not math.isfinite(score) or not 60 <= score <= 100):
@@ -182,19 +196,110 @@ def calibration_is_qualified(result):
                for k in ('A_active', 'B_collapse', 'C_tuning'))
 
 
-def _valid_params(params, agent_ids):
+def calibration_is_qualified(result):
+    """Formal predictions also require the existing independent five-seed R4 acceptance."""
+    if not _basic_calibration_is_qualified(result):
+        return False
+    window=result.get('training_window')
+    if not isinstance(window,dict) or not all(isinstance(value,str) and value for value in
+            (window.get('rows_hash'),result.get('params_hash'),result.get('signature'))):
+        return False
+    proof=result.get('independent_probe')
+    expected_seeds=[42,7,123,2024,777]
+    return (isinstance(proof,dict) and proof.get('verdict')=='PASS' and
+            proof.get('params_hash')==result['params_hash'] and proof.get('signature')==result['signature'] and
+            proof.get('training_rows_hash')==window['rows_hash'] and proof.get('seeds')==expected_seeds and
+            proof.get('steps')==result['calib_steps'] and
+            proof.get('delta_steps')=={str(seed):result['calib_steps']-1 for seed in expected_seeds} and
+            isinstance(proof.get('baseline_hash'),str) and bool(proof['baseline_hash']))
+
+
+def _valid_params(params, agent_ids, reference_params=None):
     if not isinstance(params, dict) or not params or set(params) != set(agent_ids):
         return False
     bounds = {'sensitivity': (0.1, 2.0), 'threshold': (0.0, 1.0), 'magnitude': (0.1, 2.0)}
-    for p in params.values():
-        if not isinstance(p, dict) or set(p) != set(bounds):
+    if reference_params is None and isinstance(agent_ids, dict):
+        reference_params = _agent_state_snapshot({aid:a for aid,a in agent_ids.items() if hasattr(a, 'params')})
+    reference_params = reference_params or {}
+    for aid, p in params.items():
+        if not isinstance(p, dict) or set(p) - {'faction_weights'} != set(bounds):
             return False
         for key, (lo, hi) in bounds.items():
             value = p[key]
-            if (isinstance(value, bool) or not isinstance(value, (int, float)) or
-                    not math.isfinite(value) or not lo <= value <= hi):
+            if (isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value)):
                 return False
+            # Preserve intentional config defaults such as magnitude=2.5; do not widen tuning ranges.
+            if not lo <= value <= hi and value != reference_params.get(aid, {}).get(key):
+                return False
+        if 'faction_weights' in p:
+            weights = p['faction_weights']
+            reference = reference_params.get(aid, {}).get('faction_weights', {})
+            if not isinstance(weights, dict) or not weights or set(weights) - set(reference):
+                return False
+            for name,value in weights.items():
+                if (isinstance(value,bool) or not isinstance(value,(int,float)) or not math.isfinite(value) or
+                        (not .01 <= value <= .9 and value != reference[name])):
+                    return False
     return True
+
+
+def _agent_state_snapshot(agents, faction_overrides=None):
+    states = {aid:a.params.to_dict() for aid,a in agents.items()}
+    for aid,agent in agents.items():
+        if faction_overrides is None:
+            weights = {name:float(data.get('weight',.33)) for name,data in
+                       (agent.soul or {}).get('internal_factions',{}).items() if isinstance(data,dict)}
+        else:
+            weights = faction_overrides.get(aid,{})
+        if weights:
+            states[aid]['faction_weights'] = dict(weights)
+    return states
+
+
+def _restore_faction_overrides(agents, overrides):
+    for aid,weights in overrides.items():
+        factions = (agents[aid].soul or {}).get('internal_factions',{})
+        for name,value in weights.items():
+            if isinstance(factions.get(name),dict):
+                factions[name]['weight'] = value
+
+
+def _apply_calibrated_state(agents, params):
+    overrides={}
+    for aid,state in (params or {}).items():
+        if aid not in agents:
+            raise ValueError(f'calibrated agent unavailable: {aid}')
+        agents[aid].params=type(agents[aid].params).from_dict(state)
+        if state.get('faction_weights'):
+            overrides[aid]=dict(state['faction_weights'])
+            factions=(agents[aid].soul or {}).get('internal_factions',{})
+            if any(not isinstance(factions.get(name),dict) for name in overrides[aid]):
+                raise ValueError(f'calibrated faction unavailable: {aid}')
+    _restore_faction_overrides(agents,overrides)
+    return overrides
+
+
+def _calibration_controls(agents):
+    """Offer effective controls of the current decision mode, within declared ranges."""
+    controls = {}
+    for aid, agent in agents.items():
+        soul = agent.soul or {}
+        bounds = {'sensitivity': (.1, 2.), 'threshold': (0., 1.), 'magnitude': (.1, 2.)}
+        factions = soul.get('internal_factions', {}) or {}
+        if soul and soul.get('decision_mode') != 'hybrid':
+            # sensitivity multiplies ALL faction weights and cancels on normalization.
+            bounds.pop('sensitivity')
+            # The shared soul selector only uses threshold when a faction has no
+            # valid bias action and falls back to grv_impact_map.
+            if all(agent._soul_faction_bias().get(name) for name in factions):
+                bounds.pop('threshold')
+        declared = (soul.get('calib_ranges', {}) or {}).get('internal_factions', {}) or {}
+        for name, data in factions.items():
+            if isinstance(data, dict):
+                limits = declared.get(name + '.weight', (.01, .9))
+                bounds['internal_factions.' + name + '.weight'] = tuple(limits)
+        controls[aid] = bounds
+    return controls
 
 
 def load_qualified_cache(path, signature, agent_ids, now=None):
@@ -248,7 +353,7 @@ def promote_qualified_cache(path, result):
     if not calibration_is_qualified(result):
         return False
     if (result.get('quality_status') != 'qualified' or
-            not _valid_params(result.get('agents'), result.get('agents', {})) or
+            not _valid_params(result.get('agents'), result.get('agents', {}), result.get('configured_agent_params')) or
             result.get('params_hash') != snapshot_hash(result['agents'])):
         return False
     data = json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False)
@@ -274,7 +379,7 @@ ERROR_THRESHOLD_LEGACY = 0.20
 AGENT_NAME_HINT = (
     "Agent 名称映射（调参时严格按此识别，勿凭编号猜测）：\n"
     "  A1=美联储  A2=商业银行  A3=对冲基金  A4=能源国(已挂起，勿调)  A5=机构投资者(养老金/主权基金，非沙特)\n"
-    "  A6=媒体  A7=新兴市场央行  A8=中国央行/财政  A9=美国财政部  A10=散户  A11=欧央行  A12=日央行\n"
+    "  A6=媒体  A7=新兴市场央行  A8=中国央行/财政  A9=美国财政部  A10=散户  A11=欧央行  A12=日央行 A13=长线资金\n"
     "  S1=美国(主权)  S2=中国(主权)  S3=欧盟(主权)  S4=俄罗斯(主权)  S5=沙特-OPEC(主权)\n"
 )
 
@@ -517,6 +622,7 @@ def _call_llm_for_adjustment(
     error_history: list[dict] | None = None,
     soul_agents: dict[str, list[str]] | None = None,
     diagnostics: dict | None = None,
+    controls: dict | None = None,
 ) -> list[dict]:
     """
     调用 GLM-Z1-9B 分析误差，返回参数调整指令列表。
@@ -585,11 +691,12 @@ def _call_llm_for_adjustment(
             f"标[欠响应]的变量=有信号但仿真几乎没动，是必须修的真故障。\n"
             f"{history_str}\n"
             f"当前Agent参数：\n{params_str}\n\n"
+            f"本轮有效可调项及范围（未列出的项禁止调整）：{json.dumps(controls,ensure_ascii=False) if controls is not None else '三数值参数及已列派系'}\n"
+            f"完整 soul 模式的统一 sensitivity 会在派系概率归一化中抵消；有 bias_actions 的派系也不读取 threshold。\n"
             f"{AGENT_NAME_HINT}\n"
-            f"请分析：哪些Agent的参数导致内生变量方向错误？给出1-3条具体调整指令。\n"
-            f"market_sentiment 主要由 A3(对冲基金)/A6(媒体)/A10(散户) 驱动。\n"
-            f"bank_credit_tightening 主要由 A1(美联储)/A2(商业银行) 驱动。\n"
-            f"liquidity_premium 主要由 A3/A5(机构投资者) 驱动。\n"
+            f"请找出最关键的一处误差原因，每次最多给出1条必要的调整，避免调参震荡。\n"
+            f"不要重复建议当前值；只调整当前参数表中的角色，挂起角色不参与本历史校准。\n"
+            f"变量实际写者：{json.dumps({v:[a for a in ids if a in agent_params_summary] for v,ids in ERROR_VAR_WRITERS.items()},ensure_ascii=False)}\n"
             f"每条指令格式（严格JSON数组）：\n"
             f'[{{"agent":"A2","param":"threshold","new":0.35,"reason":"信贷收紧触发太迟"}}]\n'
             f"只输出JSON数组。param可以是 sensitivity/threshold/magnitude 之一，\n"
@@ -597,38 +704,70 @@ def _call_llm_for_adjustment(
             f"权重区间 0.01~0.9，且同 Agent 各派系权重之和应≈1.0，调整时尽量保持总权重不变）。"
         )
 
-        raw = call_llm(prompt, use_minimax=False)
+        raw = call_llm(prompt, use_minimax=False, max_retries=1, max_tokens=1024,
+                       stream=True, total_timeout=180.0, diagnostics=diagnostics)
         if not raw:
             return []
-
-        raw = re.sub(r"<think>.*?</think>", "", raw, flags=re.DOTALL).strip()
-        match = re.search(r"\[.*?\]", raw, re.DOTALL)
-        if not match:
+        if diagnostics is not None and diagnostics.get('finish_reason') == 'length':
+            diagnostics['parse_error'] = 'truncated_output'
             return []
-
-        instructions = json.loads(match.group())
-        if not isinstance(instructions, list):
-            return []
-        if diagnostics is not None:
-            diagnostics['response_valid'] = True
-        valid = []
-        for inst in instructions:
-            if not (isinstance(inst, dict)
-                    and "agent" in inst
-                    and "param" in inst
-                    and "new" in inst):
-                continue
-            param = inst["param"]
-            new_val = float(inst["new"])
-            if param in ("sensitivity", "threshold", "magnitude") and 0.0 <= new_val <= 2.0:
-                valid.append(inst)
-            elif param.startswith("internal_factions.") and param.endswith(".weight") and 0.01 <= new_val <= 0.9:
-                valid.append(inst)
-        return valid
+        return _parse_adjustments(raw, agent_params_summary, soul_agents or {}, diagnostics, controls)
 
     except Exception as e:
         print(f"  [calibrator] LLM 调参失败（跳过）：{e}")
         return []
+
+
+def _parse_adjustments(raw, params, soul_agents, diagnostics=None, controls=None):
+    raw = re.sub(r'<think>.*?</think>', '', raw, flags=re.S).strip()
+    instructions = None
+    decoder = json.JSONDecoder()
+    for match in re.finditer(r'\[', raw):
+        try:
+            candidate,_ = decoder.raw_decode(raw[match.start():])
+            if isinstance(candidate,list):
+                instructions=candidate
+                break
+        except ValueError:
+            continue
+    if instructions is None:
+        if diagnostics is not None:diagnostics['parse_error']='invalid_json_array'
+        return []
+    valid=[]
+    rejected=0
+    bounds={'sensitivity':(.1,2.),'threshold':(0.,1.),'magnitude':(.1,2.)}
+    for inst in instructions:
+        try:
+            if not isinstance(inst,dict) or inst.get('agent') not in params:
+                raise ValueError('unknown agent')
+            param=inst['param']
+            if not isinstance(param,str) or isinstance(inst['new'],bool):
+                raise ValueError('invalid parameter')
+            value=float(inst['new'])
+            if not math.isfinite(value):raise ValueError('nonfinite parameter')
+            if controls is not None:
+                limits = controls.get(inst['agent'], {}).get(param)
+                if limits is None or not limits[0] <= value <= limits[1]:
+                    raise ValueError('ineffective or out-of-range control')
+            if param in bounds:
+                lo,hi=bounds[param]
+                if not lo <= value <= hi:raise ValueError('parameter outside supported range')
+                # AgentParams snapshots use three decimals. Apply that same value
+                # during fitting so prediction receives the state that was tested.
+                value=round(value,3)
+            else:
+                pieces=param.split('.')
+                if (len(pieces)!=3 or pieces[0]!='internal_factions' or pieces[2]!='weight' or
+                        pieces[1] not in soul_agents.get(inst['agent'],[]) or not .01 <= value <= .9):
+                    raise ValueError('unsupported faction')
+            valid.append({'agent':inst['agent'],'param':param,'new':value,'reason':str(inst.get('reason',''))})
+        except (ValueError,TypeError,KeyError):
+            rejected+=1
+    if diagnostics is not None:
+        diagnostics.update(response_valid=bool(valid) or not instructions,rejected_adjustments=rejected,
+                           accepted_adjustments=len(valid))
+        if instructions and not valid:diagnostics['parse_error']='no_supported_adjustment'
+    return valid
 
 
 # ── 三守卫（qa-review 定稿，硬闸）────────────────────────────
@@ -757,6 +896,7 @@ def run_probe(
     probe_steps: int = 50,
     config_path: str = "/app/config/agents.yaml",
     seed: int = 42,
+    calibrated_agent_params: dict | None = None,
 ) -> dict:
     """
     探针：固定参数、不调参、只记 sim_delta/target 序列，测 delta-error 稳态分布。
@@ -790,6 +930,7 @@ def run_probe(
     }
 
     agents, _global_cfg = load_agents(config_path)
+    faction_overrides=_apply_calibrated_state(agents,calibrated_agent_params)
     # 校准期 S 类挂起（与 run_calibration 同规则）
     for _aid, _agent in agents.items():
         if _aid.startswith("S"):
@@ -825,6 +966,7 @@ def run_probe(
                 _raw = getattr(_ag, "_soul_raw", None)
                 if _raw:
                     _ag.soul = _resolve_soul_by_month(_raw, _month)
+        _restore_faction_overrides(agents,faction_overrides)
         # R4d：A2 方向对齐——cs_delta 经 world 属性进 ctx。必须在 step 前设置（Phase 1
         # 决策读取），与 _derive_endogenous_targets 同源（prev_row vs curr_row）。
         cs_delta_i = row.get("credit_spread", 250) - prev_row.get("credit_spread", 250)
@@ -1101,6 +1243,7 @@ def run_probe(
     # R3（qa-r2b blocking #1）：persist per-step 元组（验收脚本重建守卫/离线基线用，
     # 判定只读落盘工件，杜绝口径分叉）
     probe["steps"] = step_records
+    probe['training_rows_hash']=snapshot_hash(calibration_data)
 
     # EASE 定向探针两级（ship 闸，calib-fix-review 终局）：
     # 独立子探针强制初始 bank_credit_tightening=0.3（[0,1] clamp 吃 0 起步写入测不出落地），
@@ -1108,6 +1251,7 @@ def run_probe(
     ease_probe = _run_ease_probe(
         calibration_data, baseline_row, probe_steps, config_path,
         ease_initial_credit=0.3,
+        calibrated_agent_params=calibrated_agent_params,
     )
     probe["ease_probe"] = ease_probe
     probe["ease_decisions_main"] = ease_decisions_main  # 主探针窗口顺带观察（ship 闸以子探针为准）
@@ -1133,6 +1277,7 @@ def _run_ease_probe(
     probe_steps: int,
     config_path: str,
     ease_initial_credit: float = 0.3,
+    calibrated_agent_params: dict | None = None,
 ) -> dict:
     """EASE 定向探针两级（ship 闸，QA R1 终局版 2026-08-08）。
 
@@ -1154,6 +1299,7 @@ def _run_ease_probe(
     """
     print(f"[calibrator] EASE 定向探针（两级能力验证，合成宽松窗口 {probe_steps} 步，初始 credit={ease_initial_credit}）...")
     agents, _global_cfg = load_agents(config_path)
+    _apply_calibrated_state(agents,calibrated_agent_params)
     # 校准期 S 类挂起（与 run_probe 主探针同规则）
     for _aid, _agent in agents.items():
         if _aid.startswith("S"):
@@ -1298,6 +1444,51 @@ def _print_probe_decision_tree(probe: dict):
             print(f"  ✓ {v} 新口径一致率 {p['consistency_rate']:.0%} ≥ 60%：原样只上相对触发")
 
 
+def _run_independent_acceptance(result,config_path,grv_path,fred_path):
+    """Replay the final state with the unchanged R4 CLI; never use training score as proof."""
+    global PROBE_PATH
+    import subprocess
+    import sys
+    from scripts import run_probe_acceptance as acceptance
+    from runtime_mode import sandbox
+    seeds=list(acceptance.SEEDS)
+    steps=result['calib_steps']
+    proof={'verdict':'FAIL','params_hash':result['params_hash'],'signature':result['signature'],
+           'training_rows_hash':result['training_window']['rows_hash'],'seeds':seeds,'steps':steps,'delta_steps':{}}
+    original_probe_path=PROBE_PATH
+    original_random_state=random.getstate()
+    directory=CACHE_PATH.parent/'calibration_probes'/datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%f')
+    try:
+        if not PROBE_BASELINE_PATH.is_file():
+            raise ValueError('frozen R4 baseline unavailable')
+        proof['baseline_hash']=hashlib.sha256(PROBE_BASELINE_PATH.read_bytes()).hexdigest()
+        directory.mkdir(parents=True,exist_ok=False)
+        for seed in seeds:
+            PROBE_PATH=directory/f'calib_probe_seed{seed}_{acceptance.ARTIFACT_TAG}.json'
+            with sandbox():
+                probe=run_probe(grv_path=grv_path,fred_path=fred_path,probe_steps=steps,
+                    config_path=config_path,seed=seed,calibrated_agent_params=result['agents'])
+            if probe['n_delta_steps']!=steps-1 or probe['training_rows_hash']!=proof['training_rows_hash']:
+                raise ValueError('probe window does not match the complete calibration window')
+            proof['delta_steps'][str(seed)]=probe['n_delta_steps']
+        with (directory/'acceptance.log').open('w',encoding='utf-8') as output:
+            completed=subprocess.run([sys.executable,str(Path(acceptance.__file__).resolve()),'--read-only',
+                '--out-dir',str(directory)],stdout=output,stderr=subprocess.STDOUT,timeout=120)
+        verdict_path=directory/f'acceptance_{acceptance.ARTIFACT_TAG}.json'
+        verdict=json.loads(verdict_path.read_text(encoding='utf-8'))
+        proof['verdict']='PASS' if completed.returncode==0 and verdict.get('verdict')=='PASS' else 'FAIL'
+        proof['artifact_hash']=hashlib.sha256(verdict_path.read_bytes()).hexdigest()
+        proof['failures']=verdict.get('failures',[])
+        proof['artifact_dir']=str(directory)
+    except Exception as error:
+        proof['error']=str(error)
+    finally:
+        PROBE_PATH=original_probe_path
+        random.setstate(original_random_state)
+    print(f"[calibrator] 五seed独立R4验收 {proof['verdict']}，证据：{directory}")
+    return proof
+
+
 def run_calibration(
     grv_path:  str = "/app/macro_data/grv_history.jsonl",
     fred_path: str = "/app/macro_data/fred_history",
@@ -1305,6 +1496,7 @@ def run_calibration(
     error_threshold: float = ERROR_THRESHOLD_LEGACY,
     config_path: str = "/app/config/agents.yaml",
     force_recalibration: bool = False,
+    seed: int = 42,
 ) -> dict:
     """
     主校准函数（C1-1a delta 口径 + C3-3a 三变量）。
@@ -1320,8 +1512,9 @@ def run_calibration(
     # 读取上次健康带建议的触发阈值
     trigger = _load_relative_trigger()
 
-    signature = calibration_signature(config_path, calib_steps)
+    signature = calibration_signature(config_path, calib_steps, seed)
     configured_agents, _ = load_agents(config_path)
+    configured_params = _agent_state_snapshot(configured_agents)
     cached = None if force_recalibration else load_qualified_cache(CACHE_PATH, signature, configured_agents)
     if cached is not None:
         print(f"[calibrator] 合格缓存命中 v{CACHE_VERSION} score={cached['score']}，守卫证据完整")
@@ -1347,6 +1540,8 @@ def run_calibration(
     baseline_row     = history[-(calib_steps + 1)] if len(history) > calib_steps else history[0]
 
     agents, _global_cfg = load_agents(config_path)
+    random.seed(seed)
+    faction_overrides = {}
 
     # v2.0.27 修复（question 20260808-world-deduction-calibration-s-class-disturbance）：
     # 校准期 S 类主权 Agent activation_prob 置 0——校准是 50 个月历史拟合（2022-06→2026-07），
@@ -1373,6 +1568,7 @@ def run_calibration(
     consecutive_failures = 0
     abort_reason = None
     completed_steps = 0
+    call_diagnostics = []
     error_history: deque = deque(maxlen=5)
     CALIB_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
 
@@ -1393,6 +1589,7 @@ def run_calibration(
                 _raw = getattr(_ag, "_soul_raw", None)
                 if _raw:
                     _ag.soul = _resolve_soul_by_month(_raw, _month)
+        _restore_faction_overrides(agents, faction_overrides)
         # R4d：A2 方向对齐——cs_delta 经 world 属性进 ctx（与 probe 循环同口径）
         prev_row = calibration_data[i - 1] if i > 0 else baseline_row
         model.world.credit_spread_delta = (
@@ -1475,11 +1672,12 @@ def run_calibration(
             last_llm_step = i + 1
             llm_calls += 1
             print(f" ← 相对误差>0.5/欠响应，调参中...", end="")
-            params_summary = {aid: agent.params.to_dict() for aid, agent in agents.items()}
+            active_agents = {aid:agent for aid,agent in agents.items() if agent.activation_prob > 0}
+            params_summary = _agent_state_snapshot(active_agents)
             # v3 §5.5 A 路：动态传挂 soul 的 Agent（agent_id → 派系名列表），防 LLM 对无 soul Agent 幻觉派系名
             soul_agents = {
                 aid: list((a.soul or {}).get("internal_factions", {}).keys())
-                for aid, a in agents.items() if a.soul
+                for aid, a in active_agents.items() if a.soul
             }
             diagnostics = {}
             instructions = _call_llm_for_adjustment(
@@ -1487,10 +1685,14 @@ def run_calibration(
                 error_history=list(error_history),
                 soul_agents=soul_agents,
                 diagnostics=diagnostics,
+                controls=_calibration_controls(active_agents),
             )
+            call_diagnostics.append(dict(diagnostics, step=step_label))
             consecutive_failures = 0 if diagnostics.get('response_valid') else consecutive_failures + 1
             if consecutive_failures >= LLM_FAILURE_LIMIT:
-                abort_reason = 'llm_unavailable'
+                recent_calls=call_diagnostics[-LLM_FAILURE_LIMIT:]
+                abort_reason = ('invalid_calibration_response' if all(d.get('parse_error') for d in recent_calls)
+                                else 'llm_unavailable')
                 print('\n[calibrator] 连续3次调用未得到有效响应，停止本轮校准并进入失败冷却')
                 break
             for inst in instructions:
@@ -1506,12 +1708,26 @@ def run_calibration(
                         old_val = factions.get(fname, {}).get("weight", 0.33) if isinstance(factions.get(fname), dict) else 0.33
                     else:
                         old_val = getattr(agents[agent_id].params, param)
+                    before_params = agents[agent_id].params.to_dict()
                     agents[agent_id].apply_param_adjustment(param, new_val)
+                    if param.startswith('internal_factions.'):
+                        actual = (agents[agent_id].soul or {}).get('internal_factions',{}).get(fname,{}).get('weight',old_val)
+                        if actual == old_val:
+                            continue
+                        faction_overrides.setdefault(agent_id,{})[fname] = actual
+                    else:
+                        actual = getattr(agents[agent_id].params,param)
+                        if agents[agent_id].params.to_dict() == before_params:
+                            continue
                     change = {
                         "step": step_label, "agent": agent_id,
                         "param": param, "old": round(old_val, 3),
-                        "new": round(new_val, 3), "reason": reason,
+                        "new": round(actual, 3), "reason": reason,
                     }
+                    if not param.startswith('internal_factions.'):
+                        after_params=agents[agent_id].params.to_dict()
+                        change['effective_parameter_changes']={k:{'old':before_params[k],'new':after_params[k]}
+                            for k in before_params if before_params[k] != after_params[k]}
                     param_changes.append(change)
                     with open(CALIB_LOG_PATH, "a", encoding="utf-8") as f:
                         f.write(json.dumps(change, ensure_ascii=False) + "\n")
@@ -1547,7 +1763,10 @@ def run_calibration(
         "avg_error":     round(avg_error, 4),
         "avg_consistency": round(avg_consistency, 3),
         "consistency_rates": {k: round(v, 3) for k, v in consistency_rates.items()},
-        "agents":        {aid: a.params.to_dict() for aid, a in agents.items()},
+        "agents":        _agent_state_snapshot(agents, faction_overrides),
+        'configured_agent_params': configured_params,
+        'calibration_seed': seed,
+        'call_diagnostics': call_diagnostics,
         "error_series":  error_series,
         "param_changes": param_changes,
         "calib_steps":   calib_steps,
@@ -1568,7 +1787,11 @@ def run_calibration(
     })
     if abort_reason:
         result['guards']['all_pass'] = False
+    if _basic_calibration_is_qualified(result):
+        result['independent_probe']=_run_independent_acceptance(result,config_path,grv_path,fred_path)
     result['quality_status'] = abort_reason or ('qualified' if calibration_is_qualified(result) else 'failed')
+    if _basic_calibration_is_qualified(result) and not calibration_is_qualified(result):
+        result['quality_status']='failed_independent_probe'
 
     # Persist only qualified evidence in the existing durable output mount.
     try:

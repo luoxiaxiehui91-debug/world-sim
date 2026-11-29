@@ -4,12 +4,13 @@
 > **跨项目知识库入口**：中央知识库 = `S:\docs\`（NAS 侧 `/vol2/1000/software/docs/`）；规则真源 = `S:\docs\AGENTS.md`（问题流程 / CHG 变更日志 / 文档写作规范）。改代码 / 部署后**必须按下方 §维护铁律 / §改代码后必须同步的文档中的 CHG 环节同步中央知识库**（2026-08-30 CHG 体系）。
 
 
-## 2026-11-29 量化契约与校准边界
+## 2026-11-30 量化契约与校准边界
 
-源码 v2.0.56 / 天玑 v1.0.14；部署状态与实测校准结果以根 STATUS.md 为准。
+源码版本见VERSION，生产部署与实测校准结果以根STATUS.md为准；不得将源码版本当作已上线版本。
 正式量化使用三自然月 M3、完整 MC 样本和严格 ±5 边界；共享规则见
 shared/prediction_contract.py，操作说明见 docs/operations/prediction-contract-v2.md。
-缓存 v15 必须保存合格守卫、参数/hash与签名；旧v14/未知/未来/过期缓存不得用于正式预测。
+缓存v19必须绑定模型路由/仿真seed/冻结基线，完整至少50步、合格守卫及同一最终参数的五seed独立R4验收；旧版/未知/未来/过期缓存不得用于正式预测。
+校准仅提供当前决策模式有效的参数，派系遵守声明范围；拟合参数与预测快照保持相同精度。
 --predict-only、--force-activate-all、--as-of 自动走无外部副作用的沙盘；正式入口校准失败阻断。
 两个 Dockerfile 从仓库根构建：docker build -f macro-sim/Dockerfile -t macro-sim:latest .；
 天玑对应 -f macro-ji/Dockerfile。组件目录 compose 已配置根上下文。
@@ -20,7 +21,7 @@ shared/prediction_contract.py，操作说明见 docs/operations/prediction-contr
 
 **定位**：macro-scan（天枢）发现信号 → macro-sim（天璇）演化未来（不是推理，是演化）
 
-**当前版本**：见 VERSION（本批源码 v2.0.56；部署证据见 STATUS.md）。下方8月内容为历史快照。
+**当前版本**：见 VERSION（部署证据见 STATUS.md）。下方8月内容为历史快照。
 **主要变更**（08-17/18 大版本，详见 CHANGELOG v2.0.41）：
 - **soul 政权分片**：`_resolve_soul_by_month`（simulation.py）——soul `regimes:` 时间片按历史月切换"当时政权风格"；5 主权红线阈值按 GRV 实测分布校准
 - **政权更迭引擎**：`core/governance.py` 内生事件（民主换届 / 长期执政继承 / 政变，`_gov_done` 一次性锁定）；`--as-of YYYY-MM` 情景开关

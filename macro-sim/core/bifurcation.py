@@ -547,6 +547,12 @@ def run_prediction(
     for agent_id, params_dict in calibrated_agent_params.items():
         if agent_id in agents_template:
             agents_template[agent_id].params = AgentParams.from_dict(params_dict)
+            # Apply the same explicitly calibrated faction overrides used during fitting.
+            factions=(agents_template[agent_id].soul or {}).get('internal_factions',{})
+            for name,value in params_dict.get('faction_weights',{}).items():
+                if not isinstance(factions.get(name),dict):
+                    raise ValueError(f'calibrated faction unavailable: {agent_id}.{name}')
+                factions[name]['weight']=value
 
     all_histories: list[list[dict]] = []
     grv_by_step: list[list[float]] = [[] for _ in range(predict_steps)]

@@ -92,13 +92,14 @@ def run_full_simulation(
     if not calibration_is_qualified(calib_result):
         result = {'status': 'blocked_calibration', 'score': score, 'n_paths': 0,
                   'report_path': None, 'quality_status': calib_result.get('quality_status', 'unknown'),
-                  'guards': calib_result.get('guards', {})}
+                  'guards': calib_result.get('guards', {}),
+                  'independent_probe': calib_result.get('independent_probe')}
         status_path = Path('/app/output/prediction_status.json')
         status_path.parent.mkdir(parents=True, exist_ok=True)
         tmp = status_path.with_suffix('.json.tmp')
         tmp.write_text(json.dumps(result, ensure_ascii=False), encoding='utf-8')
         tmp.replace(status_path)
-        print('[macro-sim] 正式预测已阻断：校准不合格或缺守卫证据')
+        print('[macro-sim] 正式预测已阻断：校准/独立R4验收未通过或证据不足')
         return result
 
     # ── 2. 加载当前真实状态（预测起点）──────────────────────
@@ -814,7 +815,7 @@ def _archive_to_tianji(world, paths: list, calib_result: dict, event: str, level
             run_id=scenario_id, source_id='macro-sim',
             agent_calibration={key: calib_result.get(key) for key in
                 ('calib_version', 'signature', 'timestamp', 'params_hash', 'agents',
-                 'training_window', 'guards', 'score')},
+                 'training_window', 'guards', 'score', 'independent_probe', 'calibration_seed')},
             grv_weight_version=dict(weight_row) if weight_row else None,
             grv_weight_identity_role='active_at_archive_not_verified_observation_origin',
             observation_rule='exact_business_date_latest_finite',

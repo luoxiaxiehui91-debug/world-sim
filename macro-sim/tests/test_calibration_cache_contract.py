@@ -12,7 +12,12 @@ from core import calibrator
 
 def qualified():
     agents = {'A1': {'sensitivity': 1., 'threshold': .5, 'magnitude': 1.}}
+    proof={'verdict':'PASS','params_hash':calibrator.snapshot_hash(agents),'signature':'engine-sig',
+           'training_rows_hash':'h','seeds':[42,7,123,2024,777],'steps':50,
+           'delta_steps':{str(seed):49 for seed in (42,7,123,2024,777)},'baseline_hash':'fixture'}
     return {'score': 70, 'agents': agents, 'params_hash': calibrator.snapshot_hash(agents),
+            'independent_probe':proof,
+            'calib_steps': 50, 'completed_steps': 50, 'abort_reason': None,
             'quality_status': 'qualified', 'training_window': {'steps': 50, 'rows_hash': 'h'},
             'guards': dict(all_pass=True, **{k: {'pass': True} for k in
                 ('A_active', 'B_collapse', 'C_tuning')}),
@@ -31,7 +36,7 @@ def test_successful_cache_roundtrip_preserves_guards_and_params(tmp_path):
     assert list(tmp_path.glob('*.tmp')) == []
 
 
-@pytest.mark.parametrize('field,value', [('calib_version', 14), ('calib_version', 16),
+@pytest.mark.parametrize('field,value', [('calib_version', 14), ('calib_version', calibrator.CACHE_VERSION+1),
     ('signature', 'other-engine'), ('guards', {}), ('score', float('nan')),
     ('params_hash', 'changed'), ('agents', {}),
     ('timestamp', '2026-01-01T00:00:00'),
