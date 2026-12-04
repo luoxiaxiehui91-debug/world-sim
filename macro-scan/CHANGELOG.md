@@ -1,3 +1,13 @@
+## v3.8.93（2026-12-05）· 零值判定与 ntfy 发布契约
+
+> CHG-20261205T001803-world-deduction。生产与验收状态见根STATUS.md。
+
+- 修复零值被静默跳过：`if fred.get(...)` 共 6 处（DFF/UNRATE/CPIAUCSL_YOY/SAHMREALTIME，宏观基准与央行框架各一组）及通知正文三元判断改用 `is not None`。真实观测 0.0 视为有效值（2026-10 SAHMREALTIME=0.0 曾被判假，12-04 补更后萨姆规则仍显示 0.2）；None 仍表缺测，不补造为 0。
+- 修复通知发布形态与成功判定：`send_ntfy` 由 `PUT /topic + json` 改为 ntfy 规定的 `POST /` + body 带 topic/title/message，并校验 HTTP 2xx 与服务端回显（topic/message 一致、title 允许服务端修剪）；4xx/5xx、超时、非 JSON 响应、回显不符、缺 topic 一律 fail-loud，主流程不再无条件报成功。旧形态实测使服务端把整段 JSON 当正文（用户收到不可读 JSON 串）。
+- 保持 topic/服务器/代理配置不变；未改共享 `ntfy_utils.py`，避免影响其它调用者。
+- 新增 `tests/test_kb_update_zero_and_ntfy.py` 13 项（零值生成规则、None 不伪造、CRLF 保真端到端、ntfy 200/400/403/500/503/超时/非JSON/回显不符/缺topic）；旧版跑同一测试 3 项红、新版 13 项绿。测试镜像外无网执行，未触碰真实 KB。
+- 体制 unknown 落盘契约缺口、观测日期标注与历史表头问题仍未解，另行处理。
+
 ## v3.8.92（2026-11-30）· RAG按集合原子重建
 
 > CHG-20261130T010126-world-deduction。生产与验收状态见根STATUS.md。

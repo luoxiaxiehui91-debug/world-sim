@@ -190,7 +190,7 @@ def update_macro_baseline(fred: dict, china: dict, regime: str):
     rules = []
 
     # 联邦基金利率
-    if fred.get("DFF"):
+    if fred.get("DFF") is not None:
         ffr = f"{fred['DFF']:.2f}%"
         rules.append((
             r"(联邦基金利率.*?\*\*)([\d.]+%)",
@@ -199,7 +199,7 @@ def update_macro_baseline(fred: dict, china: dict, regime: str):
         ))
 
     # 失业率
-    if fred.get("UNRATE"):
+    if fred.get("UNRATE") is not None:
         unrate = f"{fred['UNRATE']:.1f}%"
         rules.append((
             r"(\| UNRATE\s*\|.*?\*\*)([\d.]+%)",
@@ -208,7 +208,7 @@ def update_macro_baseline(fred: dict, china: dict, regime: str):
         ))
 
     # CPI
-    if fred.get("CPIAUCSL_YOY"):
+    if fred.get("CPIAUCSL_YOY") is not None:
         cpi = f"{fred['CPIAUCSL_YOY']:.2f}%"
         rules.append((
             r"(\| CPI YoY\s*\|.*?\*\*)([\d.]+%)",
@@ -217,7 +217,7 @@ def update_macro_baseline(fred: dict, china: dict, regime: str):
         ))
 
     # 萨姆规则（从 FRED SAHMREALTIME 系列，若无则跳过）
-    if fred.get("SAHMREALTIME"):
+    if fred.get("SAHMREALTIME") is not None:
         sahm = f"{fred['SAHMREALTIME']:.1f}"
         rules.append((
             r"(萨姆规则.*?\*\*)([\d.]+)",
@@ -242,14 +242,14 @@ def update_central_bank_framework(fred: dict):
     f = KB_DIR / "04_分析框架" / "央行决策框架.md"
 
     rules = []
-    if fred.get("DFF"):
+    if fred.get("DFF") is not None:
         ffr = f"{fred['DFF']:.2f}%"
         # v3.8.86：旧规则 `(FFR.*?)([\d.]+%)(.*?实际)` 强制要求数字后跟「实际」，
         # 而文档实为 `- FFR 当前 = 3.63%（2024年9月开始…` ⇒ 永久 0 命中。
         # 改用行内锚点，避免 `.*?` 跨句误伤「FFR稳定在3.5-3.75%区间」那句。
         rules.append((r"(FFR 当前\s*=\s*)([\d.]+%)", r"\g<1>" + ffr, f"FFR → {ffr}"))
 
-    if fred.get("CPIAUCSL_YOY"):
+    if fred.get("CPIAUCSL_YOY") is not None:
         cpi = f"{fred['CPIAUCSL_YOY']:.2f}%"
         rules.append((r"(CPI\s+)([\d.]+%)", r"\g<1>" + cpi, f"CPI → {cpi}"))
 
@@ -372,12 +372,16 @@ def rebuild_rag_index() -> bool:
 
 
 def send_ntfy(title: str, body: str) -> bool:
-    """推送通知。返回 True=已发送 / False=失败（供调用方 fail-loud）。
+    """推送通知。返回 True=服务端已确认接收 / False=失败（供调用方 fail-loud）。
 
-    用 `requests.put(json=...)`：标题与正文走 **JSON body**，不进 HTTP header ⇒ 中文不会
-    触发 latin-1 编码错误（旧写法 `headers={"Title": title}` 对中文标题必然抛
-    `UnicodeEncodeError`，见 question 20261018-...-kb-update-silent-failure.md）。
-    模板来源：`scripts/check_llm_config.py::_push`（周一心跳实测可发中文）。
+    ntfy JSON 发布约定：**POST 到服务器根路径 `/`**，body 带 `topic`；成功时服务端回显
+    结构化 `{"id","topic","title","message",...}`。2026-12-04 实测：旧写法
+    `PUT https://ntfy.sh/{topic}` + json 会让服务端把整段 JSON 当正文存储，用户收到的是
+    `{"topic": "...", "title": "\u77e5..."}` 这类不可读串；且旧实现丢弃响应状态，
+    4xx/5xx 仍返回 True，主流程误判成功。
+
+    参考实现 `ntfy_utils.push_text` 形态正确但无返回值、不校验状态，故此处独立实现并
+    校验 status + 回显，保持既有 topic/服务器/代理配置不变。
     """
     if not NTFY_TOPIC:
         log.warning("NTFY_TOPIC 未配置，跳过推送")
@@ -385,12 +389,31 @@ def send_ntfy(title: str, body: str) -> bool:
     try:
         import requests
         proxies = {"https": OUTBOUND_PROXY, "http": OUTBOUND_PROXY} if OUTBOUND_PROXY else None
-        requests.put(
-            f"https://ntfy.sh/{NTFY_TOPIC}",
+        response = requests.post(
+            "https://ntfy.sh/",
             json={"topic": NTFY_TOPIC, "title": title, "message": body},
             timeout=15,
             proxies=proxies,
         )
+        if not 200 <= response.status_code < 300:
+            log.error(f"ntfy 发送失败: HTTP {response.status_code}")
+            return False
+        try:
+            echoed = response.json()
+        except ValueError:
+            log.error("ntfy 响应非 JSON，无法确认真实送达")
+            return False
+        # 服务端应回显同一 topic/message；title 允许被服务端修剪长度，故按前缀核对
+        if echoed.get("topic") != NTFY_TOPIC:
+            log.error(f"ntfy 回显 topic 不一致: {echoed.get('topic')!r}")
+            return False
+        if echoed.get("message") != body:
+            log.error("ntfy 回显 message 与请求不一致，正文可能被改写")
+            return False
+        echoed_title = echoed.get("title") or ""
+        if title and not (echoed_title == title or title.startswith(echoed_title)):
+            log.error(f"ntfy 回显 title 与请求不一致: {echoed_title!r}")
+            return False
         return True
     except Exception as e:
         log.error(f"ntfy 发送失败: {e}")
@@ -480,7 +503,7 @@ def main():
     summary_lines = [
         f"FFR: {fred.get('DFF', 'N/A')}%",
         f"UNRATE: {fred.get('UNRATE', 'N/A')}%",
-        f"CPI YoY: {fred.get('CPIAUCSL_YOY', 'N/A'):.2f}%" if fred.get('CPIAUCSL_YOY') else "CPI: N/A",
+        f"CPI YoY: {fred.get('CPIAUCSL_YOY', 'N/A'):.2f}%" if fred.get('CPIAUCSL_YOY') is not None else "CPI: N/A",
         f"体制: {regime}",
         f"数值命中: {data_hits} 处",
     ]
