@@ -219,8 +219,12 @@ def update_macro_baseline(fred: dict, china: dict, regime: str):
     # 萨姆规则（从 FRED SAHMREALTIME 系列，若无则跳过）
     if fred.get("SAHMREALTIME") is not None:
         sahm = f"{fred['SAHMREALTIME']:.1f}"
+        # 2026-12-05：原 `([\d.]+)` 不接受负号，正文一旦写成 `-0.0` 即永久失配（实测
+        # 现值 -0.0 时输入 0.1/-0.1/0.0 全部 hits=0）。改为锚定表格行第三列当前值、
+        # 要求闭合加粗、允许前导负号；历史列与加粗叙事不会被误改。
+        # 见 CHG-20261205T163710-world-deduction 与 Codex 2026-12-05T16:06 技术复核。
         rules.append((
-            r"(萨姆规则.*?\*\*)([\d.]+)",
+            r"(?m)^(\|[ \t]*萨姆规则[ \t]*\|[^|\r\n]*\|[ \t]*\*\*)(-?\d+(?:\.\d+)?)(?=\*\*)",
             lambda m: m.group(1) + sahm,
             f"萨姆规则 → {sahm}"
         ))

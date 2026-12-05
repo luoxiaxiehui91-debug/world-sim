@@ -163,3 +163,81 @@ def test_ntfy_fails_when_echo_mismatch(monkeypatch):
 def test_ntfy_fails_without_topic(monkeypatch):
     monkeypatch.setattr(kb, "NTFY_TOPIC", "")
     assert kb.send_ntfy("t", "m") is False
+
+# ── 萨姆规则负号替换能力（v3.8.94）─────────────────────────
+def _sahm_doc(tmp_path, row):
+    """写只含一行萨姆表格的最小文档，返回路径。"""
+    report_dir = tmp_path / "21_专题报告"
+    report_dir.mkdir(parents=True, exist_ok=True)
+    doc = report_dir / "2026全球宏观基准情景.md"
+    body = row + "\r\n*最后更新：2026-12-01 | 适用系统：世界推演系统 v2*\r\n"
+    doc.write_bytes(body.encode("utf-8"))
+    return doc
+
+
+def _run_sahm(monkeypatch, tmp_path, row, sahm):
+    import update_kb_numbers as kb
+    doc = _sahm_doc(tmp_path, row)
+    monkeypatch.setattr(kb, "KB_DIR", tmp_path)
+    kb.update_macro_baseline({"SAHMREALTIME": sahm}, {}, "unknown")
+    return doc.read_bytes().decode("utf-8")
+
+
+def test_sahm_negative_current_value_can_be_replaced(monkeypatch, tmp_path):
+    """现值 -0.0（旧正则失配）必须能被新值替换——这是本次缺陷的正面用例。"""
+    raw = _run_sahm(monkeypatch, tmp_path, "| 萨姆规则 | ~0.1 | **-0.0**（2026-05） | ↑ |", 0.1)
+    assert "**0.1**（2026-05）" in raw, raw
+    assert "**-0.0**" not in raw.split("\n")[0]
+
+
+def test_sahm_consecutive_positive_negative_positive(monkeypatch, tmp_path):
+    """连续写入：0.2 -> -0.03 -> 0.1 两跳都必须成功（此前第二跳会静默失败）。"""
+    import update_kb_numbers as kb
+    doc = _sahm_doc(tmp_path, "| 萨姆规则 | ~0.1 | **0.2**（2026-05） | ↑ |")
+    monkeypatch.setattr(kb, "KB_DIR", tmp_path)
+
+    kb.update_macro_baseline({"SAHMREALTIME": -0.03}, {}, "unknown")
+    assert "**-0.0**（2026-05）" in doc.read_bytes().decode("utf-8")  # -0.03 -> -0.0（一位小数）
+
+    kb.update_macro_baseline({"SAHMREALTIME": 0.1}, {}, "unknown")
+    assert "**0.1**（2026-05）" in doc.read_bytes().decode("utf-8"), "负值之后的第二次替换失败"
+
+
+def test_sahm_zero_value_written(monkeypatch, tmp_path):
+    """真实零值 0.0 必须写入（与旧真值判断缺陷呼应）。"""
+    raw = _run_sahm(monkeypatch, tmp_path, "| 萨姆规则 | ~0.1 | **0.2**（2026-05） | ↑ |", 0.0)
+    assert "**0.0**（2026-05）" in raw
+
+
+def test_sahm_none_does_not_touch(monkeypatch, tmp_path):
+    raw = _run_sahm(monkeypatch, tmp_path, "| 萨姆规则 | ~0.1 | **-0.0**（2026-05） | ↑ |", None)
+    assert "**-0.0**（2026-05）" in raw
+
+
+def test_sahm_does_not_touch_history_column(monkeypatch, tmp_path):
+    """合成边界：历史列也加粗时，只改第三列。"""
+    row = "| 萨姆规则 | **0.2** | **-0.0**（2026-05） | ↑ |"
+    raw = _run_sahm(monkeypatch, tmp_path, row, 0.1)
+    assert "| **0.2** |" in raw, "历史列不得被改写"
+    assert "**0.1**（2026-05）" in raw
+
+
+def test_sahm_does_not_touch_bold_narrative(monkeypatch, tmp_path):
+    """合成边界：非表格行的加粗叙事不得被改写。"""
+    tmp = tmp_path / "21_专题报告"
+    tmp.mkdir(parents=True, exist_ok=True)
+    doc = tmp / "2026全球宏观基准情景.md"
+    doc.write_bytes(("萨姆规则历史值 **0.2**（2026-03）\r\n"
+                     "| 萨姆规则 | ~0.1 | **-0.0**（2026-05） | ↑ |\r\n").encode("utf-8"))
+    import update_kb_numbers as kb
+    monkeypatch.setattr(kb, "KB_DIR", tmp_path)
+    kb.update_macro_baseline({"SAHMREALTIME": 0.1}, {}, "unknown")
+    raw = doc.read_bytes().decode("utf-8")
+    assert "萨姆规则历史值 **0.2**（2026-03）" in raw, "叙事被误改"
+    assert "**0.1**（2026-05）" in raw
+
+
+def test_sahm_preserves_crlf_after_negative_replacement(monkeypatch, tmp_path):
+    raw = _run_sahm(monkeypatch, tmp_path, "| 萨姆规则 | ~0.1 | **-0.0**（2026-05） | ↑ |", 0.1)
+    assert raw.count("\n") == raw.count("\r\n"), "CRLF 被改写"
+
