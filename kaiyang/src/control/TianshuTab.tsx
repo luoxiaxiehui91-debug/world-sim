@@ -13,6 +13,7 @@ import { FetcherCard } from '@/control/FetcherCard';
 import { TokenSetup } from '@/control/TokenSetup';
 import type { Fetcher } from '@/types/control';
 import { safeUuid } from '@/lib/uuid';
+import { proxyHealthLabel, degradationCount, unknownCount } from '@/lib/feedHealth';
 
 /** 搜索过滤 fetcher */
 function filterFetchers(fetchers: Fetcher[], query: string): Fetcher[] {
@@ -36,7 +37,7 @@ export function TianshuTab() {
   } = useControl();
 
   // 数据获取
-  const { data: fetchers, loading, error, refresh } = useFetchers();
+  const { data: fetchers, loading, error, refresh, summary } = useFetchers();
 
   // 启动操作轮询
   useOperationPolling();
@@ -226,6 +227,14 @@ export function TianshuTab() {
           ⚠ 未配置 API Token，部分操作可能受限。请配置 Token 后使用。
         </div>
       )}
+
+      {/* 搜索栏 + 批量操作 */}
+      <div className="rounded-lg border border-amber-400/20 px-3 py-2 text-[11px] text-amber-200">
+        {proxyHealthLabel(summary)}
+        <span className="ml-2 text-white/50">
+          监控覆盖：{summary?.covered_sources ?? '未知'}；降级/不可用/陈旧：{degradationCount(summary)}；健康未知：{unknownCount(summary)}
+        </span>
+      </div>
 
       {/* 搜索栏 + 批量操作 */}
       <div className="flex items-center gap-2">

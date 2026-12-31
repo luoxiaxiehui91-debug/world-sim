@@ -120,6 +120,7 @@ JOBS = [
         "n=news_db.prune_old_articles(db,90); print(f'[prune] 删除 {n} 篇旧文章')"
     ]),  # 每月1日，保留90天滚动窗口
     ("silent_probe", "I120", "1-7", None, [PYTHON, "silent_failure_probe.py"]),  # P0 静默失败探针：双写差/心跳/产物新鲜度→ntfy（每2小时兜底）
+    ("feed_health", "I5", "1-7", None, [PYTHON, "feed_health.py", "--dry-run"]),  # 隔离候选：本地健康状态；实网/通知另Gate
 ]
 
 LOG_FILES = {

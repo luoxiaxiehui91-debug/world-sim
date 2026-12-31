@@ -127,6 +127,7 @@ class CommodityYahooFetcher(FetcherBase):
         change_pct = None
         spark5 = []
         rmt = meta.get("regularMarketTime")
+        self._health.note_time(isinstance(rmt, (int, float)) and not isinstance(rmt, bool))
         as_of = (
             datetime.datetime.fromtimestamp(rmt, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
             if isinstance(rmt, (int, float)) else
@@ -306,16 +307,6 @@ class CommodityYahooFetcher(FetcherBase):
             "unavailable_symbols": unavailable_symbols,
             "notes": "",
         }
-
-
-if __name__ == "__main__":
-    import sys
-    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    fetcher = CommodityYahooFetcher(DATA_DIR)
-    fetcher.run()
-
-
-    # _is_good 采用基类默认 ok-only；partial 由 main() 显式落盘，无需覆写。
 
 
 def _make_unavailable():

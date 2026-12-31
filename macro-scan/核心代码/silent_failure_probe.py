@@ -871,6 +871,9 @@ def run_probe(alert: bool = True) -> tuple:
         except Exception as e:
             results.append((CRIT, f"{fn.__name__} 自身异常: {e}"))
 
+    from feed_health import watchdog
+    results.extend(watchdog(DATA_DIR))
+
     worst = OK
     for lvl, _ in results:
         if _RANK[lvl] > _RANK[worst]:
@@ -885,9 +888,12 @@ def run_probe(alert: bool = True) -> tuple:
         title = f"天枢静默失败探针 {worst}"
         body = "\n".join(bad) + f"\n\n（共 {len(results)} 项检查，{len(bad)} 项异常）"
         try:
-            from ntfy_utils import push_text_with_priority
-            push_text_with_priority(title, body, priority=5 if worst == CRIT else 4)
-            logging.info("ntfy 已推送")
+            from ntfy_utils import push_text_checked
+            receipt = push_text_checked(title, body, priority=5 if worst == CRIT else 4)
+            if receipt.get("status") == "server_acknowledged":
+                logging.info("ntfy 服务端已确认接收（非手机实收证明）")
+            else:
+                logging.warning("ntfy 未确认接收: %s", receipt.get("status", "unknown"))
         except Exception as e:
             logging.error(f"ntfy 推送失败: {e}")
     return worst, results

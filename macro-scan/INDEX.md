@@ -1,5 +1,15 @@
 # 世界推演系统 INDEX
 
+> 2026-12-31正规发布适配：本源码候选3.8.99、生产仍3.8.98。可信代理配置参数化/门禁逐新增提交保护与实际远端基线，默认扫描1不关闭；原54项/门禁工件需新独审，前端1.11.55不改。本树不部署，旧候选与阻断现场保留，详见根STATUS及PUSH-DISCIPLINE。
+
+> 2026-12-30 R3.1候选3.8.98：成功发布原子清2个缓存原因，保留取数/质量证据；原R3独审PASS与30文件保留，新代码需TRAE复核。前端1.11.55字节不变，完整回归结果见审计publish-reasons-r31/REPORT.md；生产未变。
+
+> 2026-12-30 R3候选3.8.97：启用activated_at必填；pending_events与代理转换原子写、重启去重/有界恢复；旧缓存真实接受后preserved；news2–4h仍unknown。仅新隔离树/离线验证，生产未变，结果见docs/proxy-health-candidate.md和审计minor-r3。
+
+> 当前R2隔离修订3.8.96：绑定已发布产物的provider_time_present/source_as_of_kind，False/未证时source_as_of为空，旧缓存证据独立于新失败轮。旧3.8.95候选与审稿保留，实际生产未发布。
+
+> 2026-12-28隔离候选补充：源码候选VERSION=3.8.95，未部署。新增feed_health仅本地dry-run；定时任务表的✅表示代码登记，不是生产运行/数据健康。原历史快照保留，实际测试见docs/proxy-health-candidate.md。
+
 > 生成时间：2026-10-10 | 版本：v3.8.69 | **只读索引，修改请更新 CHANGELOG**
 
 ---
@@ -24,56 +34,69 @@
 
 | 任务 | 时间 | 频率 | 命令 | 状态 |
 |:---|:---|:---|:---|:---|
-| disaster | I30 | 事件档·每30分 | `fetch_disaster_signals.py` | ✅ |
+| disaster | I15 | 每日 | `fetch_disaster_signals.py` | ✅ |
 | fred_fetch | 05:30 | 每日 | `fetch_fred_history.py` | ✅ |
+| mof_jgb | 05:38 | 每日 | `fetch_mof_jgb.py` | ✅ |
+| gscpi | 05:32 | 每日 | `fetch_gscpi.py` | ✅ |
 | compute_fci | 05:35 | 每日 | `compute_fci.py` | ✅ |
 | fred_freshness | 05:40 | 每日 | `fred_freshness.py` | ✅ |
 | compute_probit | 05:40 | 每日 | `compute_probit.py` | ✅ |
-| tianji_trigger | 09:42 | 每月1日 | `write_tianji_trigger.py` | ✅ |
+| tianji_trigger | 09:42 | 每日 | `write_tianji_trigger.py` | ✅ |
+| tianji_summary | I30 | 每日 | `tianji_summary_export.py` | ✅ |
+| tianxuan_grv | I30 | 每日 | `tianxuan_grv_export.py` | ✅ |
 | gpr_fetch | 05:40 | 每日 | `fetch_gpr.py` | ✅ |
 | china_fetch | 05:45 | 每日 | `fetch_china_data.py` | ✅ |
 | world_macro | 05:50 | 每日 | `fetch_world_macro.py` | ✅ |
 | fx_fetch | 05:55 | 每日 | `fetch_fx.py` | ✅ |
-| crypto | I15 | 事件档·每15分 | `fetch_crypto.py` | ✅ |
+| crypto | I10 | 每日 | `fetch_crypto.py` | ✅ |
 | weak_signal | 00:00 | 每日 | `scan_weak_signals.py` | ✅ |
 | weak_signal | 06:00 | 每日 | `scan_weak_signals.py` | ✅ |
 | weak_signal | 12:00 | 每日 | `scan_weak_signals.py` | ✅ |
 | weak_signal | 18:00 | 每日 | `scan_weak_signals.py` | ✅ |
 | sanctions | 06:05 | 每日 | `fetch_sanctions.py` | ✅ |
-| earthquake | I15 | 事件档·每15分 | `fetch_earthquake.py` | ✅ |
-| gdelt_geo | I15 | 事件档·每15分 | `fetch_gdelt_geo.py` | ✅ |
-| energy | 06:08 | 每日 | `fetch_energy.py` | ✅ |
-| crypto_extra | I15 | 事件档·每15分 | `fetch_crypto_extra.py` | ✅ |
-| news | 06:16 | 每日 | `fetch_news.py` | ✅ |
+| earthquake | I5 | 每日 | `fetch_earthquake.py` | ✅ |
+| safecast_nuke | I60 | 每日 | `fetch_safecast_nuke.py` | ✅ |
+| gdelt_geo | I15 | 每日 | `fetch_gdelt_geo.py` | ✅ |
+| energy | I60 | 每日 | `fetch_energy.py` | ✅ |
+| crypto_extra | I5 | 每日 | `fetch_crypto_extra.py` | ✅ |
+| news | I30 | 每日 | `fetch_news.py` | ✅ |
 | hdx | 06:20 | 每日 | `fetch_hdx.py` | ✅ |
 | bdi | 06:25 | 每日 | `fetch_bdi.py` | ✅ |
 | fao | 09:25 | 每月1日 | `fetch_fao.py` | ✅ |
-| commodity_yahoo | 06:26 | 每日 | `fetch_commodity_yahoo.py` | ✅ |
-| airtraffic_opensky | 06:28 | 每日 | `fetch_airtraffic_opensky.py` | ✅ |
+| commodity_yahoo | I15 | 每日 | `fetch_commodity_yahoo.py` | ✅ |
+| airtraffic_opensky | I30 | 每日 | `fetch_airtraffic_opensky.py` | ✅ |
+| airroutes | 09:50 | 每日 | `fetch_airroutes.py` | ✅ |
+| spacelaunch | 07:05 | 每日 | `fetch_spacelaunch.py` | ✅ |
+| health_geo | I60 | 每日 | `fetch_health_geo.py` | ✅ |
+| news_titles | I120 | 每日 | `fetch_news_titles.py` | ✅ |
 | energy_eia | 06:30 | 每日 | `fetch_energy_eia.py` | ✅ |
 | china_meso | 09:30 | 每月1日 | `fetch_china_meso.py` | ✅ |
 | grv_update | 06:10 | 每日 | `geo_risk_vector.py` | ✅ |
 | morning | 07:30 | 工作日 | `run_macro_analysis.py` | ✅ |
 | us_daily | 20:00 | 工作日 | `run_macro_analysis.py` | ✅ |
 | china_daily | 20:15 | 工作日 | `run_macro_analysis.py` | ✅ |
-| verify | 09:00 | 每月1日 | `verify_predictions.py` | ✅ |
+| reports_index | 07:35 | 工作日 | `generate_reports_index.py` | ✅ |
+| reports_index | 20:35 | 每日 | `generate_reports_index.py` | ✅ |
 | kb_update | 09:05 | 每月1日 | `update_kb_numbers.py` | ✅ |
 | firms | 09:08 | 每日 | `fetch_firms.py` | ✅ |
-| climate | 09:10 | 每月1日 | `fetch_climate_signals.py` | ✅ |
+| climate | 09:10 | 每日 | `fetch_climate_signals.py` | ✅ |
+| kiwisdr | 06:02 | 每日 | `fetch_kiwisdr.py` | ✅ |
 | daily_narrative | 07:00 | 每日 | `daily_narrative.py` | ✅ |
-| news_export | 07:05 | 每日 | `news_exporter.py` | ✅ |
+| news_export | I15 | 每日 | `news_exporter.py` | ✅ |
 | narrative_proc | 07:10 | 每日 | `narrative_processor.py` | ✅ |
-| defense_rss | 07:12 | 每日 | `fetch_defense_rss.py` | ✅ |
-| news_geo_feed | 07:15 | 每日 | `news_geo_feed.py` | ✅ |
+| defense_rss | I60 | 每日 | `fetch_defense_rss.py` | ✅ |
 | situation_detect | 06:30 | 每日 | `situation_detector.py` | ✅ |
 | weekly_synthesis | 20:00 | 周五 | `weekly_synthesis.py` | ✅ |
-| dashboard | 20:30 | 工作日 | `dashboard.py` | ✅ |
-| health_push | 21:00 | 每日 | `python -c "from observability import daily_health_push; daily_health_push()"` | ✅ |
-| verify_auto | 09:15 | 每月1日 | `verify_hypothesis.py` | ✅ |
+| health_push | 21:00 | 每日 | `(内联 -c 脚本)` | ✅ |
+| llm_usage_check | 21:10 | 每日 | `llm_usage_check.py` | ✅ |
 | slow_vars | 09:35 | 每月1日 | `slow_variables.py` | ✅ |
 | spacetrack | 06:15 | 每日 | `fetch_spacetrack.py` | ✅ |
-| market_quotes | I15 | 事件档·每15分 | `market_quotes.py` | ✅ |
-| news_prune | 09:20 | 每月1日 | `python -c "import news_db; news_db.prune_old_articles(DATA_DIR/news.db, 90)"` | ✅ |
+| market_quotes | I15 | 每日 | `market_quotes.py` | ✅ |
+| news_ttl_cleanup | 03:00 | 每日 | `news_ttl_cleanup.py` | ✅ |
+| reports_ttl_cleanup | 03:10 | 每日 | `reports_ttl_cleanup.py` | ✅ |
+| news_prune | 09:20 | 每月1日 | `(内联 -c 脚本)` | ✅ |
+| silent_probe | I120 | 每日 | `silent_failure_probe.py` | ✅ |
+| feed_health | I5 | 每日 | `feed_health.py` | ✅ |
 
 ---
 

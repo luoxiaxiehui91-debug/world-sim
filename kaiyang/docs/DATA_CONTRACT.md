@@ -1,5 +1,27 @@
 # 开阳 Wave 1 · 数据契约（DATA_CONTRACT）
 
+## 2026-12-30 R3 Minor语义（仅新隔离树，未部署）
+
+data_health追加可选publish_status（pending/ok/failed/conflict/unavailable/not_published/preserved/unknown）与previous_good_preserved。preserved仅原缓存谓词实际接受后的遥测，不代表本轮取数成功、不刷新last_good/源时点；旧后端不提供仍兼容。news2–4h的freshness/data_health仍unknown，reason_codes包含news_content_delayed_2h_4h，UI保持非绿并明确延迟。
+
+## 2026-12-29 R2时间证据增量（仅新隔离树，未部署）
+
+追加可选provider_time_present（true/false/null）和source_as_of_kind（provider/fallback_now/unverified/reported_or_generated）。Yahoo/OpenSky只有已发布产物的真实时间证据为true才输出上游source_as_of；false/未证为null，原业务JSON/as_of不改。缓存继承自身产物证据，不继承后续失败取数的标志。
+
+UI显示上游时点须同时provider=true、kind=provider且有时点；fallback显示“上游时点未知”，旧字段缺失显示未验证。macro-scan3.8.96/kaiyang1.11.54仅候选，原版本审稿保留。
+
+## 2026-12-29隔离候选：可选数据健康契约（未部署）
+
+`GET /api/v1/control/fetchers`保持既有字段，追加可选`feed_health_summary`；Fetcher追加`monitoring_status`和可选`data_health`。旧`status/last_status`仍仅反映调度/进程，不替代数据可用性。
+
+- `data_health`含取数结果fetch_status、available/cached/unavailable/unknown、fresh/stale/unknown及综合数据状态、枚举原因、last_good_at/last_fetch_success_at/source_as_of；缺失/坏汇总/旧后端显式未知，不补now或0。
+- 汇总覆盖10个已登记源；其余任务not_monitored不等于失败，不进入数据降级率。counts含ok/degraded/unavailable/stale/unknown，不能把unknown压成零降级。
+- operator_hold表示人工确认断流，不自动过期；直连源成功不解除hold。UP仅表示受审出口样本通过，不证明数据已补齐或预测恢复。
+- UI从既有控制API只读获取，不自行访问第三方源/代理管理接口/订阅或调用LLM；60秒静默刷新只针对本地控制API。
+- 后端汇总只由feed_health写独立data/feed_degradation.json，不与observability日快照并发写；源文件/缓存不因健康错误被覆盖。
+
+候选1.11.53和观测层3.8.95均在独立分支；真实路径/通知/发布仍另确认。下方原契约保留。
+
 > 世界推演系统「开阳」是**前端操作面板（展示 + 控制双职能）**，即整套推演系统的**人工操作台**：
 > - **读侧**：只读契约文件（`grv_latest.json` / `news_export.json` / `fred_history/*` / `sim_trigger.json`），经 `DATA_BASE_URL` 加载，做可视化呈现。
 > - **写侧（受控指令通道）**：代表人类 operator，经各后端**正规控制通道**向自家后端下发操作指令，由对应后端执行。控制范围覆盖全系统：

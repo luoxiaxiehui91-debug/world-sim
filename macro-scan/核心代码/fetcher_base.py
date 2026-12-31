@@ -134,6 +134,8 @@ class FetcherBase:
         self.data_dir = data_dir
         self.proxies = None   # 子类可覆盖为 {"https": PROXY_URL}（部分源直连不可达时）
         self.logger = self._get_logger()
+        from feed_health import Recorder
+        self._health = Recorder(self.name)
 
     # ── 日志 ──────────────────────────────────────────────────
     def _get_logger(self):
@@ -202,9 +204,15 @@ class FetcherBase:
         )
         path = os.path.join(self.data_dir, filename)
         tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(payload, f, ensure_ascii=False, indent=2)
-        os.replace(tmp, path)
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(payload, f, ensure_ascii=False, indent=2)
+            os.replace(tmp, path)
+        except Exception:
+            self._health.publish_failed()
+            raise
+        if filename == self.output_file:
+            self._health.publish(path, payload)
         self.logger.info(f"[{self.name}] 写入 {path}")
         return path
 
@@ -287,6 +295,7 @@ class FetcherBase:
                     return None
             except Exception:
                 pass  # 时间戳格式异常时不拦截，保持旧行为
+        self._health.preserve(path, data)
         return data
 
     # ── 采集（子类实现） ─────────────────────────────────────
@@ -295,11 +304,14 @@ class FetcherBase:
         raise NotImplementedError
 
     def run(self):
+        self._health.begin()
         try:
             result = self.collect()
             if result is None:
                 self.logger.warning(f"[{self.name}] collect 返回空")
+            self._health.finish(result)
             return result
         except Exception as e:
+            self._health.finish(None)
             self.logger.error(f"[{self.name}] collect 异常: {e}")
             return None

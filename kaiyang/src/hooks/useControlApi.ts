@@ -9,7 +9,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { getFetchers, getLlmTokenStats } from '@/lib/controlApi';
 import { useControl } from '@/state/ControlContext';
-import type { Fetcher, LlmTokenStats } from '@/types/control';
+import type { Fetcher, FeedHealthSummary, LlmTokenStats } from '@/types/control';
 
 // ── 通用异步状态 ────────────────────────────────────────────
 
@@ -23,7 +23,7 @@ interface AsyncState<T> {
 // ── useFetchers ──────────────────────────────────────────────
 
 /** 获取全部采集源列表，支持手动刷新 */
-export function useFetchers(): AsyncState<Fetcher[]> & { refresh: () => void } {
+export function useFetchers(): AsyncState<Fetcher[]> & { refresh: () => void; summary: FeedHealthSummary | null } {
   const { token, setToken } = useControl();
   const [state, setState] = useState<AsyncState<Fetcher[]>>({
     data: null,
@@ -31,19 +31,22 @@ export function useFetchers(): AsyncState<Fetcher[]> & { refresh: () => void } {
     error: null,
   });
   const mountedRef = useRef(true);
+  const [summary, setSummary] = useState<FeedHealthSummary | null>(null);
 
-  const fetch = useCallback(async () => {
-    setState((prev) => ({ ...prev, loading: true, error: null }));
+  const fetch = useCallback(async (silent = false) => {
+    if (!silent) setState((prev) => ({ ...prev, loading: true, error: null }));
     try {
       const res = await getFetchers();
       if (mountedRef.current) {
         setState({ data: res.fetchers, loading: false, error: null });
+        setSummary(res.feed_health_summary ?? null);
       }
     } catch (err) {
       if ((err as { code?: number }).code === 401) {
         setToken(null);
       }
       if (mountedRef.current) {
+        setSummary(null);
         setState({
           data: null,
           loading: false,
@@ -57,12 +60,16 @@ export function useFetchers(): AsyncState<Fetcher[]> & { refresh: () => void } {
   useEffect(() => {
     mountedRef.current = true;
     fetch();
+    // Local control API only: keep health snapshots current without adding upstream fetches.
+    const timer = globalThis.setInterval(() => { void fetch(true); }, 60_000);
     return () => {
       mountedRef.current = false;
+      globalThis.clearInterval(timer);
     };
   }, [fetch, token]);
 
-  return { ...state, refresh: fetch };
+  const refresh = useCallback(() => { void fetch(); }, [fetch]);
+  return { ...state, refresh, summary };
 }
 
 // ── useLlmTokenStats ─────────────────────────────────────────

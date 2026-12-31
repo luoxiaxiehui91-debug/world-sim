@@ -1098,6 +1098,9 @@ def run_incremental(num_slots: int = 4) -> Dict[str, Any]:
               urls_attempted, urls_ok, fetched_kb
     """
     state_path = os.path.join(DATA_DIR, "news_geo_state.json")
+    from feed_health import Recorder
+    health = Recorder("gdelt_geo")
+    health.begin()
     jsonl_path = OUTPUT_PATH
     state = _load_state(state_path)
     now = datetime.now(timezone.utc)
@@ -1113,6 +1116,7 @@ def run_incremental(num_slots: int = 4) -> Dict[str, Any]:
             "jsonl_path": jsonl_path,
         }
         log.info("run_incremental: no new slots (state.last=%s)", result["state_last_slot"])
+        health.finish(result)
         return result
 
     log.info("run_incremental: will pull %d new slots (last state=%s)",
@@ -1223,6 +1227,13 @@ def run_incremental(num_slots: int = 4) -> Dict[str, Any]:
         "news_geo_json_written": export_written,
     }
     print("incremental=" + json.dumps(result, ensure_ascii=False, default=str))
+    health.finish(result)
+    if export_written:
+        try:
+            with open(NEWS_GEO_JSON_PATH, encoding="utf-8") as stream:
+                health.publish(NEWS_GEO_JSON_PATH, json.load(stream))
+        except (OSError, ValueError):
+            health.publish_failed()
     return result
 
 

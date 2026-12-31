@@ -2,6 +2,7 @@
 
 > 本文件是仓库内的 push/push 安全规范，面向维护者与贡献者。
 > 配套实现：`.githooks/pre-commit`（提交前）、`.githooks/pre-push`（推送前）。
+> 2026-12-31正式修订：预推送入口调用`push_guard.py`，保留最终树凭据/敏感文件全量检查，并逐个检查目标远端尚未持有的提交。真实远端基线不可验证时fail-closed，不用缓存或关闭检查过关。源码候选尚需独审，本规则未安装到main。
 
 ---
 
@@ -20,7 +21,7 @@
 | 层 | 位置 | 拦什么 | 能否被绕过 |
 |:--|:--|:--|:--|
 | **L1 本地提交** | `.githooks/pre-commit` | 本次 staged 的敏感文件名 + 敏感形态 | 能（`--no-verify`） |
-| **L2 本地推送** | `.githooks/pre-push` | **本次推送的实际 ref/sha**（逐 ref 解析）+ 提交身份白名单 | 能（`--no-verify`） |
+| **L2 本地推送** | `.githooks/pre-push` / `push_guard.py` | 实际ref/sha的最终树凭据/文件名全量＋未持有历史逐提交检查＋本地身份 | 能被人为禁用，所以本流程禁止绕过 |
 | **L3 CI** | GitHub Actions | 全历史密扫（需另建，见 §6 待办） | 需仓库权限 |
 | **L4 服务端** | GitHub Push protection | 已知 200+ 凭证格式 | **不能**（bypass 需留审计记录） |
 
@@ -29,9 +30,9 @@
 ### 为什么 pre-push 不能被 pre-commit 取代
 
 - `pre-commit` 只看 **staged** 的改动
-- `push` 推的是**本次推送的每个 ref 所指的全部历史**（不是「本地领先 main 的那部分」）
+- `push` 包含每个ref的最终内容与接收方尚未持有的历史；它不是简单的「本地领先缓存main」。
 
-一次 push 可能带 20 个 commit，其中第 3 个夹了密钥 —— 那次提交时 hook 可能没装、没开，或被 `--no-verify` 跳过了。到 push 时它已经在历史里了。**所以必须在 push 这一跳再拦一次，且要扫整个区间。**
+一次push可能带20个提交，其中第3个夹了秘密、第4个又删除，最终树检查抓不到第3个。因此最终树的凭据/敏感文件检查始终全量，新增历史还须逐提交扫描，合并的侧线也不能漏。远端已持有的非秘密部署信息/旧提交身份不重复误拦，但它们不能让最终树里的秘密或敏感文件获豁免。
 
 ### 扫描区间的来源：stdin 而非 `origin/main`
 
@@ -39,14 +40,18 @@
 
 | 情形 | 扫描区间 |
 |:--|:--|
-| 远端已有该 ref | `remote_sha..local_sha`（只扫本次新增） |
-| 新分支（远端 ref 不存在，remote_sha 全零） | 与**空树**比较 → 扫该 ref 的全部历史 |
-| 删除 ref（local_sha 全零） | 跳过（没有内容要扫） |
-| stdin 为空（异常调用） | 退化为**全部历史**扫描（宁可多扫，不可漏扫） |
+| 远端已有该ref | 最终树全量凭据/文件名；逐提交检查local可达、协商remote_sha不可达的历史，remote对象必须可验证 |
+| 新分支（remote_sha全零） | 读取真实目标远端main并验证本地对象；最终树全量检查，逐提交检查该远端尚未持有的历史，不用origin/main缓存 |
+| 远端确认没有main | 不豁免任何本地历史，保守全量逐提交扫描 |
+| 远端查询/对象验证失败 | fail-closed，不把不可达当空基线，不自动fetch/改认证 |
+| 删除ref（local_sha全零） | 只跳过内容，本地身份静态检查仍适用 |
+| stdin为空/格式错误 | fail-closed，不猜推送对象或静默放过 |
 
 > 早期版本把区间硬编码为 `origin/main..HEAD`。那是「本地领先 main 的量」，与「本次推出去的东西」是**两个语义** ——
 > 推非 HEAD 分支、`git push --all`、一次推多个 ref 时，区间会算错甚至为空，导致密钥密扫与敏感文件名检查**一起静默失效**。
 > 改用 stdin 的真实推送对象后，这类漏扫被根除。
+
+2026-12-31进一步区分检查维度：秘密/文件名的最终树检查不排除任何目录（含hooks），新增提交中的秘密/敏感文件/私有部署特征/作者与提交者全部检查，输出不含命中值/身份地址。已有gitleaks时仍保留完整可达历史检测；无gitleaks的正则是有限格式保护，不冒充万能。
 
 ---
 
@@ -56,16 +61,18 @@
 git config core.hooksPath .githooks
 ```
 
-验证：
+验证（两入口需可执行，Python辅助脚本需可读）：
 
 ```bash
 git config core.hooksPath        # 应输出 .githooks
-git ls-files -s .githooks/       # 模式位应为 100755
+git ls-files -s .githooks/       # pre-commit/pre-push入口应为100755
 ```
 
 > ⚠️ 设置 `core.hooksPath` 后，`.git/hooks/` 下的钩子**不再生效**。本仓库已把 pre-commit 一并迁入 `.githooks/`，不会丢失原有的 `.env` 拦截。
 
 > ⚠️ **身份前置**：`pre-push` 会校验 `git config user.email` 是否落在邮箱白名单内（见 §9）。新 clone 的机器若未配置，推送会被拦下并打印修复命令 —— 这是**期望行为**，不是故障。
+
+预推送需要Python和Git；解释器缺失直接阻断，不回退到漏检查的路径。门禁测试见`.githooks/test_push_guard.py`，在指定owned输出目录运行，使用合成Git仓/本地裸远端，不访问真实外网或生产refs。
 
 ---
 
@@ -155,7 +162,7 @@ git log origin/main..HEAD --oneline
 | 环境变量 | 默认 | 作用 |
 |:--|:--|:--|
 | `WORLDSIM_EMAIL_ALLOWLIST` | 空 | 追加放行的邮箱 glob（空格分隔），叠加在内置白名单之上 |
-| `WORLDSIM_LOCAL_FEATURE_SCAN` | `1` | 是否同时扫描本项目私有部署特征（内网网段 / 私有部署根路径 / 运维账号形态）。**开源给外部使用时应设为 `0`** |
+| `WORLDSIM_LOCAL_FEATURE_SCAN` | `1` | 新增历史的私有部署特征检查；本正式修复保持1，不靠切0过关。既有0模式也不关闭凭据/文件名/身份保护，改变信息公开政策须单独批准 |
 
 被拦时的修复：
 

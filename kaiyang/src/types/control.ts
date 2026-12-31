@@ -11,6 +11,32 @@ export type FetcherStatus = 'running' | 'paused' | 'error';
 /** 采集源上次运行结果 */
 export type FetcherLastStatus = 'success' | 'failed' | null;
 
+export type DataHealthStatus = 'ok' | 'degraded' | 'unavailable' | 'stale' | 'unknown';
+
+export interface FeedDataHealth {
+  data_health: DataHealthStatus;
+  fetch_status: 'unknown' | 'running' | 'ok' | 'partial' | 'failed' | 'blocked';
+  availability: 'available' | 'cached' | 'unavailable' | 'unknown';
+  freshness: 'fresh' | 'stale' | 'unknown' | 'not_applicable';
+  reason_codes?: string[];
+  publish_status?: 'unknown' | 'pending' | 'ok' | 'failed' | 'conflict' | 'unavailable' | 'not_published' | 'preserved';
+  previous_good_preserved?: boolean;
+  last_good_at?: string | null;
+  last_fetch_success_at?: string | null;
+  source_as_of?: string | null;
+  provider_time_present?: boolean | null;
+  source_as_of_kind?: 'provider' | 'fallback_now' | 'unverified' | 'reported_or_generated';
+}
+
+export interface FeedHealthSummary {
+  status?: 'ok' | 'unknown' | 'disabled';
+  covered_sources: number;
+  proxy_state: 'UNKNOWN' | 'DOWN' | 'SUSPECT' | 'RECOVERING' | 'UP';
+  operator_hold?: boolean;
+  counts?: Partial<Record<DataHealthStatus, number>>;
+  checked_at?: string;
+}
+
 /** 单个采集源实体（对应 GET /control/fetchers 返回的数组元素） */
 export interface Fetcher {
   /** 唯一标识，即模块名（如 fetch_earthquake） */
@@ -29,11 +55,15 @@ export interface Fetcher {
   next_run_at: string | null;
   /** 采集源是否启用（暂停/恢复状态） */
   enabled: boolean;
+  /** Process result above is deliberately independent of data availability. */
+  monitoring_status?: 'registered' | 'not_monitored';
+  data_health?: FeedDataHealth | null;
 }
 
 /** GET /control/fetchers 响应 */
 export interface FetcherListResponse {
   fetchers: Fetcher[];
+  feed_health_summary?: FeedHealthSummary;
 }
 
 // ── 调度频率 ──────────────────────────────────────────────

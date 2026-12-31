@@ -192,7 +192,7 @@ def _finish_op(op_id: str, success: bool, msg: str = ""):
     op["result"] = {"success": success}
 
 
-def _job_to_fetcher(job_name: str, state: dict, paused: set, scheduler_alive: bool) -> dict:
+def _job_to_fetcher(job_name: str, state: dict, paused: set, scheduler_alive: bool, health_summary=None) -> dict:
     """把 scheduler JOBS 的一行转成开阳期待的 Fetcher 对象。
 
     P0-D：last_ok 不再读硬编码默认 True，改用真实健康探测——
@@ -204,6 +204,13 @@ def _job_to_fetcher(job_name: str, state: dict, paused: set, scheduler_alive: bo
     # 真实健康探测：scheduler 失联 → 该 job 视为不健康（非硬编码 True）
     last_ok = scheduler_alive and bool(job_state.get("last_ok", False))
     sched   = job_state.get("schedule", "")
+    from feed_health import REGISTRY, read_summary
+    health_summary = read_summary(DATA_DIR) if health_summary is None else health_summary
+    health = health_summary.get("feeds", {}).get(job_name)
+    if job_name in REGISTRY and health is None:
+        health = {"job_id": job_name, "data_health": "unknown", "fetch_status": "unknown",
+                  "availability": "unknown", "freshness": "unknown",
+                  "reason_codes": ["monitor_snapshot_unknown"]}
     return {
         "id":          job_name,
         "name":        job_name.replace("_", " ").title(),
@@ -213,6 +220,8 @@ def _job_to_fetcher(job_name: str, state: dict, paused: set, scheduler_alive: bo
         "last_status": "failed" if not last_ok else "success",
         "next_run_at": None,  # scheduler 不预算下次时间
         "enabled":     job_name not in paused,
+        "monitoring_status": "registered" if job_name in REGISTRY else "not_monitored",
+        "data_health": health if job_name in REGISTRY else None,
     }
 
 
@@ -224,14 +233,18 @@ def list_fetchers(request: Request):
     state  = _load_state()
     paused = _load_paused()
     scheduler_alive = _scheduler_alive()
+    from feed_health import read_summary
+    health_summary = read_summary(DATA_DIR)
     jobs   = state.get("jobs", list(state.keys()))
     if not jobs:
         # state 文件尚未生成时返回空列表（不报错）
         return {"fetchers": [], "total": 0, "scheduler_alive": scheduler_alive,
+                "feed_health_summary": health_summary,
                 "generated_at": datetime.now().astimezone().isoformat(timespec="seconds")}
-    fetchers = [_job_to_fetcher(j, state, paused, scheduler_alive) for j in jobs]
+    fetchers = [_job_to_fetcher(j, state, paused, scheduler_alive, health_summary) for j in jobs]
     return {"fetchers": fetchers, "total": len(fetchers),
             "scheduler_alive": scheduler_alive,
+            "feed_health_summary": health_summary,
             "generated_at": datetime.now().astimezone().isoformat(timespec="seconds")}
 
 

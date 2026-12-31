@@ -1,5 +1,24 @@
 # FILE_MANIFEST — 文件清单与职责说明
 
+> 2026-12-31源码候选3.8.99：feed_health.py仅可信代理允许地址配置化，tests/test_feed_health.py补T53/T54，原52保留；门禁入口/辅助实现/测试在根.githooks，规则同步docs/PUSH-DISCIPLINE。生产不变，旧候选/阻断现场不改，身份与实际结果由独立工件核合。
+
+> 2026-12-30 R3.1候选3.8.98：仅feed_health.py成功发布的加锁update清2个缓存原因，tests/test_feed_health.py增T51/T52，旧50项保留；FetcherBase/Yahoo/前端/调度/通知源码不改。原R3审对象保持，新修订未部署。
+
+> 2026-12-30 R3候选3.8.97/1.11.55：feed_health新增启用校验、原子pending_events/账本恢复、preserved、新闻延迟原因；fetcher_base只在原load_previous_good接受后加遥测；policy增activated_at模板；T43–T50保留原42项并增离线崩溃/边界用例。未部署。
+
+> 2026-12-29 R2修订：feed_health.py新增已发布时间证据绑定/透出，T39–T42补False/True/缓存/发布顺序。macro-scan3.8.96、kaiyang1.11.54仅新隔离树，不修改旧已审树或现役业务JSON。
+
+## 2026-12-28隔离候选新增（未部署）
+
+| 文件 | 职责 | 影响边界 |
+|---|---|---|
+| 核心代码/feed_health.py | 10源健康状态、跨进程锁、独立汇总、hold/受限传输和通知账本 | 默认disabled；scheduler候选用--dry-run，live开关另Gate |
+| config/feed_health_policy.json | 显式功能/hold/active策略模板 | 不复制现役配置；live请求与通知默认false |
+| 核心代码/tests/test_feed_health.py | T01–T38离线状态/并发/入口/兼容测试 | 无网镜像、owned fixtures，不调用生产服务 |
+| 核心代码/tests/fixtures/yahoo_before.py | 从基线Git提取的Yahoo反向入口fixture | 与运行区仅LF/CRLF不同，不改原源码 |
+
+修改接入点：fetcher_base、Yahoo、OpenSky、GDELT、scheduler、silent_probe、ntfy_utils、control_server。候选说明见proxy-health-candidate.md；下方原历史目录清单保留。
+
 > 版本：v3.8.15 | 最后更新：2026-08-06
 > 本文档描述 macro-scan 项目各文件的职责、挂载路径和修改影响。
 
@@ -207,4 +226,3 @@
 |:---|:---|
 | `config/grv_weights.yaml` | GRV 权重矩阵（14源×68情景），Claude 初始值，月度 Brier 验证后自动反哺 |
 | `config/source_dimension_map.yaml` | 数据源→GRV维度映射（narrative_processor.py 读取）|
-

@@ -1,5 +1,41 @@
 # STATUS — world-sim 实时交接文件（新 session 冷启动第一入口）
 
+## 2026-12-31 · 正规发布适配源码候选（生产不变）
+
+本树opencode/r31-safe-publish-20261231承接已审R3.1，用户明确批准可信代理配置参数化与保留保护的预推送修复。源码候选macro-scan3.8.99/kaiyang1.11.55；生产仍12-30已发布3.8.98/1.11.55，不合main或再次部署。
+
+不关闭扫描/不no-verify/不加放行：最终树秘密/敏感文件全量，新增历史逐提交检查（包括随后删除），只有真实目标远端已持有的非秘密部署特征/旧身份避免重复误拦。未知基线/对象/推送输入fail-closed，缓存不作证据。代理允许地址只读可信配置，不由待检policy自我授权。
+
+原52＋配置边界后端54项通过；门禁测试/最终代码身份见独立报告，需TRAE新独审后才推分支，不继承旧包PASS。原R3.1与旧blocked分支/30暂存、main STATUS/effect-review现场保留；不模型/机场/补采/PG/R4或预测恢复。下方均为候选当时历史，不覆盖本段。
+
+## 2026-12-30 R3.1：成功发布原因码修正（未合并/部署）
+
+用户「继续」批准TRAE新Minor的最小隔离修订。原R3已于11:13独审PASS（附本Minor），本树opencode/publish-reasons-20261230从main4c1b892＋R3完整归档重建，旧30文件与审稿保持。
+
+仅成功发布的原子update内清2个缓存原因码，保留其他取数/质量原因；T51/T52补真实Yahoo成功main与发布顺序/失败/旧generation回归，原50项保留。候选macro-scan3.8.98，kaiyang1.11.55/前端源码不改，原399/build只按字节同一性复用、未重新跑。实际测试/完整30文件包/delta见`S:/_codex-audits/world-sim/20261228-opencode-proxy-degradation/implementation/publish-reasons-r31/REPORT.md`及manifest。
+
+R3.1仍需TRAE新定向复核；不部署/探测机场/真实通知或模型/补采/恢复预测，不改冻结R4。下方R3历史交接保留，不把其PASS传给此新包。
+
+## 2026-12-30 R3隔离Minor收口（未合并/部署，待TRAE）
+
+本树opencode/minor-closeout-20261230从main4c1b892＋R2完整30文件归档重建，原P1/R2树、报告、审稿保留。用户确认4项Minor最小隔离修订、离线回归、发布/回滚清单；候选macro-scan3.8.97/kaiyang1.11.55。
+
+启用日期必填且不猜；状态转换与pending_events同次原子写，ACK账本去重、未知回执最多2次、hold抑制旧队列；只有原缓存谓词接受后标preserved，旧证据不冒充本轮成功；news2–4h仍unknown并补原因。测试/失败记录/冻结身份见`S:/_codex-audits/world-sim/20261228-opencode-proxy-degradation/implementation/minor-r3/`，以最终REPORT/manifest为准，不继承R2或旧P1独审PASS。
+
+发布清单只是审批准备；不部署/改代理/真实HTTP、ntfy、模型/补采/恢复预测。下方R2及更早段是历史。
+
+## 2026-12-29 R2独立修订：provider time（未合并/部署）
+
+本树opencode/provider-time-20261229由main4c1b892＋旧候选30文件归档重建，旧opencode/proxy-health-20261228原树和TRAE审稿保持。只补发布前时间证据必修项，候选macro-scan3.8.96/kaiyang1.11.54；4项Minor记录待办，不扩成发布/补采。
+
+修订工件与测试见`S:/_codex-audits/world-sim/20261228-opencode-proxy-degradation/implementation/provider-time-r2/`。生产/机场/模型/R4不动，修后仍需TRAE复核，不继承旧版PASS为新代码PASS。下方旧候选交接为保留历史。
+
+## 2026-12-28隔离候选：代理健康P1（未合并、未部署）
+
+本工作树为OpenCode获用户明确范围批准后建立的独立分支opencode/proxy-health-20261228，基线4c1b892。新增健康状态/人工hold/兜底/回执、Yahoo单入口及开阳可选展示；候选宏观观测版本3.8.95、开阳1.11.53，不代表生产切换。
+
+方案与各轮测试在`S:/_codex-audits/world-sim/20261228-opencode-proxy-degradation/implementation/`，最新结果与manifest为准；选定旧测试文件为空及pytest缺失已记录，不冒称旧回归通过。TRAE仍独审，发布/真实探测/通知/补采/模型调用另批。机场持续断流，正式预测暂停；下方旧状态均为保留的历史记录。
+
 ## 2026-12-01 半小时续推与交WB（输入候选未部署）
 
 用户追加半小时并授权后续交TREA/WB。输入资格候选470efe0（独立分支/cache22）已实现：严格取已结束/必要观测齐全的连续月份，坏输入在LLM前阻断。145回归及真实12月快照自动取11月/五seed同轨通过；冻结R4仍FAIL，生产v2.0.57/cache19与正式预测暂停不变。

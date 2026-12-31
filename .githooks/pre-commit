@@ -12,8 +12,8 @@
 # 环境变量:
 #   WORLDSIM_LOCAL_FEATURE_SCAN   1（默认）= 同时扫描本项目私有部署特征；0 = 关闭
 #
-# ⚠️ 本脚本的 PATTERN / LOCAL_PATTERN 与 .githooks/pre-push 是复制关系，
-#    修改其中一处必须同步另一处，否则两关的判据会漂移。
+# ⚠️ PATTERN / LOCAL_PATTERN 与 .githooks/push_guard.py 的编译判据一致，
+#    修改需同步且跑门禁测试；此处检查逻辑/默认策略保持不变。
 # =============================================================
 
 set -u

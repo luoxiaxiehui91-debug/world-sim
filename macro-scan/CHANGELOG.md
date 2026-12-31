@@ -1,3 +1,51 @@
+## v3.8.99（2026-12-31）· 源码候选：正规发布适配
+
+> CHG-20261231T141045-world-deduction。只在新独立源码分支；生产仍3.8.98，旧R3.1/阻断现场保留，不合main/部署。
+
+- FixedHTTPProbe允许地址改读可信optim_config.PROXY_URL，配置缺失/无效时仅loopback，待检policy不能自我授权；保留端点/端口/无凭据/不跳转/墙钟/双live与hold规则。原52项不减少，补T53/T54可信配置/未授权/无效配置边界。
+- 预推送正规修复同步项目PUSH-DISCIPLINE：最终树凭据/敏感文件仍全量，目标远端未持有历史逐提交扫描（含后来删除内容/合并侧线），真实基线验证失败阻断，不用缓存；新增私有部署信息与身份保护保持，默认扫描1不关闭，不加放行。pre-commit仅同步实现指针注释，检查逻辑不变。
+- 54后端已过，门禁owned Git测试及最终工件以审计报告为准；新代码/门禁需TRAE独审后再推源码分支，原R3.1 PASS不自动继承。前端1.11.55未改，仅复用原399/build；不模型/机场/PG/R4操作。
+
+## v3.8.98（2026-12-30）· 隔离R3.1：成功发布清缓存原因
+
+> CHG-20261230T120408-world-deduction。新独立树，原R3完整30文件包及TRAE PASS审稿保留，未部署；kaiyang仍1.11.55，前端不改。
+
+- 当前generation成功发布时，在原flock/update内清previous_good_preserved和preserved_provenance_unverified两缓存原因；不清取数/质量原因、不改变失败保留/业务JSON/last_good或上游时间证据。
+- 补T51真实Yahoo collect→读旧缓存→finish→main/save_json成功发布（HTTP fake），T52发布前后finish顺序/部分失败/仅清2码/旧generation与失败保留保护；原50项断言不减少。
+- 反向新52测试×原R3feed_health：原50项通过，新增T51/T52按预期失败，证明原残留；正向完整52项与最终hash见审计implementation/publish-reasons-r31，不覆盖旧失败/旧PASS。
+- 不改前端/通知事务/调度频率/代理/模型/R4或生产；R3.1需TRAE定向复核，R3 PASS不自动继承。
+
+## v3.8.97（2026-12-30）· 隔离R3：4项Minor收口
+
+> CHG-20261230T103738-world-deduction。新独立树，旧P1/R2候选与审稿保留，未部署。
+
+- enabled时activated_at必填、带时区且不能在未来；无效配置fail-closed不启用新监控/Recorder，watchdog明确WARN。重新启用的旧汇总不冒充新健康，10分钟宽限结束后CRIT；模板仍disabled/hold/禁止live。
+- proxy_state同次原子写pending_events与状态转换；汇总/发送前崩溃可下周期恢复。复用通知账本ACK去重，未知/失败最多2次，人工hold抑制旧队列，每周期最多消费1事件；不承诺exactly-once或手机实收。
+- 未发布失败标not_published；原load_previous_good实际接受后才记录preserved/previous_good_preserved，不改原谓词/48h/业务JSON。保持旧产物时间证据与last_good；无法绑定的旧缓存不伪造源时点。
+- 新闻2–4h仍freshness/data_health=unknown，补news_content_delayed_2h_4h原因和前端说明；Recorder固定optim_config.DATA_DIR，GDELT no_new仍unknown并在候选说明明确。
+- 原T01–T42不删，新增T43–T50。首轮49/50抓到旧汇总启用宽限结束仍OK的真实缺口，修复后最终结果见审计minor-r3（不覆盖失败记录）。模型/R4/采集频率/生产不变。
+
+## v3.8.96（2026-12-29）· 隔离R2：发布产物的时间证据
+
+> CHG-20261229T110117-world-deduction。从已审旧候选归档重建独立树，旧3.8.95候选/审稿保留，未部署。
+
+- 时间证据绑定published_generation/artifact；Yahoo/OpenSky provider_time_present=False或未证时source_as_of为空，输出fallback_now/unverified原因，原业务JSON不改。
+- public_feed透出provider_time_present/source_as_of_kind；缓存保留自己的已发布证据，不能被后续失败取数的False标志清掉。
+- Recorder.publish传递本次产物证据，兼容collect内先publish再finish的顺序；旧同generation记录False也不再把fallback-now当源时点。
+- 原T01–T38保留，新增T39–T42；只有时间证据修正，4项Minor仍另列发布前待办，不改通知事务/启用流程/熔断或R4。
+
+## v3.8.95（2026-12-28）· 隔离候选：代理断流与数据健康
+
+> CHG-20261228T230940-world-deduction。仅独立worktree候选，未合main、未部署。
+
+- 新增feed_health独立状态/汇总：本轮取数、产物可用性、新鲜度与进程退出码分开；10源登记，未登记任务不计入降级率。配置缺失/disabled默认不启用。
+- 跨进程flock、generation、唯一tmp/原子发布；失败保留原业务数据；发布冲突或新轮健康记录缺失标unknown，不凭旧ok报健康。
+- 人工hold不探测、不重复通知已知断流；源成功不自动解除hold。候选scheduler仅增加I5的本地dry-run job，原58个job和I120频率不变。
+- 添加固定轻端点传输器和双重显式live开关；默认无真实HTTP/通知，恢复必须有绑定的PROXY路径证据。每请求自有worker有墙钟限制，不读管理/订阅密钥，实际出站和流量仍另Gate。
+- ntfy新增结果型入口，禁环境代理继承/跳转、验证回显；旧push函数不改返回语义。silent_probe补监控/汇总兜底并使用明确的接收确认日志。
+- Yahoo删除重复入口，Yahoo/OpenSky记录原始时间是否存在；GDELT只记录本轮槽位与发布证据，不改默认4槽/推进/保留窗或做补采。
+- control_server追加可选健康明细/汇总，旧鉴权/暂停/进程状态不变。测试、限制和最终状态见docs/proxy-health-candidate.md及持久审计工件；不代表预测恢复。
+
 ## v3.8.94（2026-12-05）· 萨姆规则负号替换
 
 > CHG-20261205T163710-world-deduction。生产与验收状态见根STATUS.md。

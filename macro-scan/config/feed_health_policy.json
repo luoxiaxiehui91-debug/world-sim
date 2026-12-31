@@ -1,0 +1,13 @@
+{
+  "schema_version": "feed-health-policy-1.0",
+  "enabled": false,
+  "activated_at": null,
+  "operator_hold": true,
+  "active_probe": false,
+  "allow_live_requests": false,
+  "allow_live_notifications": false,
+  "endpoint_ids": ["gdelt_lastupdate", "gstatic_204"],
+  "proxy_url": "",
+  "rule_fingerprint": "",
+  "note": "When enabling, set activated_at to the actual timezone-qualified activation time (not a future schedule). Local-only CLI; live probe/notification activation is not authorized."
+}

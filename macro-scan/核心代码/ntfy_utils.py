@@ -56,6 +56,43 @@ def push_text_with_priority(title: str, message: str, priority: int = 3):
         logging.warning(f"ntfy push_text_with_priority 失败: {e}")
 
 
+def push_text_checked(title: str, message: str, priority: int = 3, session=None):
+    """Additive receipt API; old push helpers retain their return contract.
+
+    A server acknowledgment is not proof of receipt on the user's phone.
+    The health CLI never calls this without a separately approved live sender.
+    """
+    if not NTFY_REPORT_TOPIC:
+        return {"status": "disabled", "reason": "topic_missing"}
+    owned = session is None
+    client = session or requests.Session()
+    client.trust_env = False
+    response = None
+    try:
+        response = client.post(
+            f"{NTFY_BASE_URL}/",
+            json={"topic": NTFY_REPORT_TOPIC, "title": title, "message": message, "priority": priority},
+            proxies={}, timeout=3, allow_redirects=False, verify=True,
+        )
+        if not 200 <= response.status_code < 300:
+            return {"status": "failed", "reason": "http_status", "http_status": response.status_code}
+        echoed = response.json()
+        echoed_title = echoed.get("title")
+        message_id = echoed.get("id")
+        if (not isinstance(message_id, str) or not message_id.strip() or echoed.get("topic") != NTFY_REPORT_TOPIC
+                or echoed.get("message") != message or not isinstance(echoed_title, str)
+                or not echoed_title or not (echoed_title == title or title.startswith(echoed_title))):
+            return {"status": "unknown", "reason": "invalid_receipt"}
+        return {"status": "server_acknowledged", "message_id": message_id}
+    except Exception:
+        return {"status": "unknown", "reason": "transport_or_receipt_error"}
+    finally:
+        if response is not None and callable(getattr(response, "close", None)):
+            response.close()
+        if owned:
+            client.close()
+
+
 def push_file(title: str, filepath: Path):
     """以 PUT 上传文件附件；标题/文件名中文先 utf-8→latin-1 转换规避 Header 限制。"""
     if not NTFY_REPORT_TOPIC:

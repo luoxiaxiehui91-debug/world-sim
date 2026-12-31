@@ -1,3 +1,31 @@
+> 2026-12-31源码适配说明：前端源/pkg/VERSION仍1.11.55不改，原399/build只复用。根门禁与后端3.8.99为新源码候选、不部署，不把下面历史“未部署/待审”当现在的生产状态。
+
+## v1.11.55（2026-12-30）· 隔离R3：缓存与新闻延迟语义
+
+> CHG-20261230T103738-world-deduction。新独立候选，旧P1/R2保留，未部署。
+
+- FeedDataHealth增可选publish_status/previous_good_preserved；cached且实际接受旧良值时说明已确认保留，不把它当本轮数据可用。
+- news_content_delayed_2h_4h且health=unknown显示新闻延迟2–4小时，保持非绿；原2/4h阈值与R2时间标志规则不变。
+- 增2项纯展示测试，原397项保留，完整回归/build最终结果见审计minor-r3。没有新增HTTP/模型调用或改变控制鉴权。
+
+## v1.11.54（2026-12-29）· 隔离R2：上游时间证据显示
+
+> CHG-20261229T110117-world-deduction。新R2候选，旧1.11.53保留，未部署。
+
+- FeedDataHealth追加可选provider_time_present/source_as_of_kind，旧后端仍兼容。
+- 只有provider=True且kind=provider才显示上游时点；False/fallback_now明确显示未知，不把回退时间当上游时间。
+- 新增2项显示测试，原9项/全量保留；不新增HTTP/模型调用，不改源取数、控制API鉴权或原业务as_of。
+
+## v1.11.53（2026-12-29）· 隔离候选：数据健康与人工断流提示
+
+> CHG-20261228T230940-world-deduction。仅独立worktree候选，未部署；不改变现役控制API鉴权或源频率。
+
+- 追加可选FeedDataHealth/FeedHealthSummary类型，原进程状态和data_health分开，旧后端不提供健康字段时显示未知/未提供，不臆造绿灯。
+- FetcherCard显示数据降级、旧值及最近良值；TianshuTab显示人工断流、监控覆盖10源、已降级与未知数量，未知不压成0。
+- useFetchers保持手动刷新、增加仅本地控制API的60秒静默刷新，不新增第三方抓取或LLM调用。
+- 新增9项纯展示/兼容性helper测试。全量395项在版本元数据收口前已通过（0失败/跳过），最终版本回跑/build结果见审计implementation目录，不用先前检查点替代最终验收。
+- 构建清空VITE_环境、使用网络禁止保护与已有依赖，未写生产dist；实际代理恢复、通知实收和预测恢复另Gate。
+
 ## v1.11.52（2026-10-20）
 
 **A 类补映射：`social_stress` / `cultural_friction` 进 GRV 面板（composite）** —— CHG-20261020T074304

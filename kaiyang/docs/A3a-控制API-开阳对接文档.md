@@ -1,5 +1,21 @@
 # A3a 控制 API — 开阳对接文档
 
+## 2026-12-30 R3候选缓存/延迟字段（未部署）
+
+fetchers可选data_health追加publish_status与previous_good_preserved；cached且原缓存实际接受时显示确认保留旧良值。news2–4h仍unknown，显示延迟说明不转绿。启用配置缺activated_at或汇总早于启用日期时summary=unknown，不凭旧汇总宣称恢复。原鉴权/控制操作/进程字段不变。
+
+## 2026-12-29 R2候选时间标志（未部署）
+
+fetchers可选data_health追加provider_time_present/source_as_of_kind；Yahoo/OpenSky fallback-now不再作为source_as_of，上游证据未知时返回null。原鉴权、进程字段、控制操作、业务文件不改。UI只显示已发布产物的已证时点；旧接口仍显示未验证。
+
+## 2026-12-29隔离候选增量（未部署）
+
+既有fetchers GET端点追加可选feed_health_summary与每源data_health/monitoring_status，保留fetchers/total/scheduler_alive/generated_at、Bearer鉴权、暂停/恢复/重跑和进程字段。
+
+已登记源无健康证据或汇总超过15分钟时返回unknown，未登记任务not_monitored；不以last_ok=true代替数据健康。UI同时显示进程结果与数据状态，hold横幅说明人工断流且未验证恢复，覆盖与未知数量独立展示。旧后端兼容，不增加写接口或第三方请求。
+
+该增量仅在独立候选，不代表生产:8900已切换；源码实际路径为world-sim/kaiyang/src/control/{FetcherCard.tsx,TianshuTab.tsx}及src/types/control.ts，不能在运行区src/pages寻找。
+
 > 天枢（macro-scan）调度器控制接口
 
 > **协议状态（2026-08-04 修正）**：本文档原定义「文件投递」协议为当前协议，但经实测核实——

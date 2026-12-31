@@ -189,6 +189,7 @@ class AirTrafficOpenSkyFetcher(FetcherBase):
             self.logger.warning("[airtraffic_opensky] states 缺失/空，降级")
             return None
         ts = data.get("time")
+        self._health.note_time(isinstance(ts, (int, float)) and not isinstance(ts, bool))
         as_of = (
             datetime.datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
             if isinstance(ts, (int, float)) else

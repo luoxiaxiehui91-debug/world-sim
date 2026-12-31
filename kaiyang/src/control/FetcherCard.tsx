@@ -1,3 +1,5 @@
+import { feedHealthLabel, feedHealthClass, sourceTimeLabel } from '@/lib/feedHealth';
+
 /**
  * 单个 Fetcher 卡片组件
  * 状态指示灯（●/◐/○）+ 元信息 + 操作按钮组（重跑/暂停恢复/调频）
@@ -295,6 +297,16 @@ export function FetcherCard({
             <span title={fetcher.next_run_at}>
               下次：{relativeTime(fetcher.next_run_at)}
             </span>
+          )}
+        </div>
+
+        <div className={`text-[10px] ${feedHealthClass(fetcher)}`}>
+          <span title={fetcher.data_health?.reason_codes?.join(', ')}>{feedHealthLabel(fetcher)}</span>
+          {fetcher.monitoring_status === 'registered' && (
+            <span className="ml-2 text-white/40">{sourceTimeLabel(fetcher)}</span>
+          )}
+          {fetcher.data_health?.last_good_at && (
+            <span className="ml-2 text-white/40">上次良值：{relativeTime(fetcher.data_health.last_good_at)}</span>
           )}
         </div>
 
